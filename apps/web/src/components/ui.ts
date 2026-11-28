@@ -1,0 +1,126 @@
+import type { View } from "@effect/ui";
+import type { Html } from "@effect/ui/html";
+import { LoaderCircle, type IconNode } from "lucide";
+
+/** A lucide icon as inline SVG. Sized 1em by default; a parent's `[&_svg]` classes or `className` resize it. */
+export const Icon = <M>(h: Html.H<M>, icon: IconNode, className?: string) => {
+  const tags = h as unknown as Record<
+    string,
+    { attrs(attrs: Readonly<Record<string, string | number | undefined>>): View.Node<M, never> }
+  >;
+  return h.svg
+    .attrs({
+      xmlns: "http://www.w3.org/2000/svg",
+      width: "24",
+      height: "24",
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "2",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    })
+    .class("lucide", className)
+    .children(icon.map(([tag, attrs]) => tags[tag]!.attrs(attrs as Record<string, string>)));
+};
+
+export const Spinner = <M>(h: Html.H<M>, className?: string) =>
+  Icon(h, LoaderCircle, `animate-spin ${className ?? ""}`);
+
+export type ButtonVariant = "default" | "outline" | "secondary" | "ghost" | "destructive" | "link";
+export type ButtonSize =
+  | "default"
+  | "xs"
+  | "sm"
+  | "lg"
+  | "icon"
+  | "icon-xs"
+  | "icon-sm"
+  | "icon-lg";
+
+const buttonBase =
+  "group/button inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[scale,background-color,color,border-color,box-shadow] duration-150 ease-out outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
+
+const buttonVariants: Record<ButtonVariant, string> = {
+  default: "bg-primary text-primary-foreground hover:bg-primary/80",
+  outline:
+    "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
+  secondary:
+    "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+  ghost:
+    "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
+  destructive:
+    "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
+  link: "text-primary underline-offset-4 hover:underline",
+};
+
+const buttonSizes: Record<ButtonSize, string> = {
+  default: "h-8 gap-1.5 px-2.5",
+  xs: "h-6 gap-1 rounded-[min(var(--radius-md),10px)] px-2 text-xs [&_svg:not([class*='size-'])]:size-3",
+  sm: "h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-[0.8rem] [&_svg:not([class*='size-'])]:size-3.5",
+  lg: "h-9 gap-1.5 px-2.5",
+  icon: "size-8",
+  "icon-xs": "size-6 rounded-[min(var(--radius-md),10px)] [&_svg:not([class*='size-'])]:size-3",
+  "icon-sm": "size-7 rounded-[min(var(--radius-md),12px)]",
+  "icon-lg": "size-9",
+};
+
+export const buttonClass = (variant: ButtonVariant = "default", size: ButtonSize = "default") =>
+  `${buttonBase} ${buttonVariants[variant]} ${buttonSizes[size]}`;
+
+/** A `type="button"` button; chain `.attr("type", "submit")` for a form's submit button. */
+export const Button = <M>(
+  h: Html.H<M>,
+  variant: ButtonVariant = "default",
+  size: ButtonSize = "default",
+) => h.button.attr("type", "button").class(buttonClass(variant, size));
+
+export const inputClass =
+  "h-8 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 text-base transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 md:text-sm dark:bg-input/30 dark:disabled:bg-input/80";
+
+export const textareaClass =
+  "flex field-sizing-content min-h-16 w-full rounded-lg border border-input bg-transparent px-2.5 py-2 text-base transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 md:text-sm dark:bg-input/30 dark:disabled:bg-input/80";
+
+export const selectClass =
+  "h-8 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
+
+/** A popup menu's panel and its items, shared by the account menu and the model menus. */
+export const menuPopupClass =
+  "z-50 max-h-(--available-height) min-w-32 overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-none origin-(--transform-origin) transition-[opacity,scale] duration-150 ease-out data-ending-style:duration-100 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0";
+
+export const menuItemClass =
+  "relative flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
+
+export const menuLabelClass = "px-1.5 py-1 text-xs font-medium text-muted-foreground";
+
+/** The empty state: an icon, a title and a description, centred. */
+export const Empty = <M, C extends View.Children<M>>(
+  h: Html.H<M>,
+  options: { readonly icon: C; readonly title: string; readonly description: string },
+) =>
+  h.div
+    .class(
+      "flex h-full w-full min-w-0 flex-1 flex-col items-center justify-center gap-4 rounded-xl p-6 text-center text-balance",
+    )
+    .children(
+      h.div
+        .class("flex max-w-sm flex-col items-center gap-2")
+        .children(
+          h.div
+            .class(
+              "mb-2 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground [&_svg:not([class*='size-'])]:size-4",
+            )
+            .children(options.icon),
+          h.div.class("text-sm font-medium tracking-tight").children(options.title),
+          h.div.class("text-sm/relaxed text-muted-foreground").children(options.description),
+        ),
+    );
+
+export const ErrorText = <M>(h: Html.H<M>, error: string | null | undefined, className = "") =>
+  error
+    ? h.p.attr("role", "alert").class("text-sm text-destructive", className).children(error)
+    : null;
+
+export const DashedNote = <M>(h: Html.H<M>, text: string) =>
+  h.p.class("rounded-md border border-dashed p-3 text-sm text-muted-foreground").children(text);

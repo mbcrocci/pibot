@@ -22,7 +22,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     publicUrl: (env.PUBLIC_URL ?? `http://localhost:${port}`).replace(/\/$/, ""),
     ...(env.META_APP_ID?.trim() ? { metaAppId: env.META_APP_ID.trim() } : {}),
     dataDir: resolve(env.DATA_DIR ?? "./data"),
-    model: { provider: "openai", modelId: env.MODEL_ID ?? "gpt-6.1-sol" },
+    model: { provider: "openai", modelId: env.MODEL_ID ?? "gpt-6.2-sol" },
     secureCookies: env.PUBLIC_URL?.startsWith("https://") ?? false,
   };
 }

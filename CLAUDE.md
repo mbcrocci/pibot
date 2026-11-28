@@ -25,3 +25,7 @@ release. Add a tool name to select part of the graph. For example, run
 - [ ] If setup, runtime, or package-manager behavior looks wrong, run `vp env doctor` and include its output when asking for help.
 
 <!--VITE PLUS END-->
+
+## The web client
+
+`apps/web` is built with `@effect/ui` and `@effect/ui-kit`, installed as pkg.pr.new snapshots pinned to one commit. Read `apps/web/node_modules/@effect/ui/AGENTS.md` (the guide for the installed version) before changing it.

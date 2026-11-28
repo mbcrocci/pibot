@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { Type } from "@earendil-works/pi-ai";
 import {
   type ConversationId,
   defineDoc,
@@ -15,6 +14,7 @@ import {
   type ToolExecutionResult,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { str, opt, obj, bool } from "@earendil-works/pi-schema";
 import { Cron } from "croner";
 import { type AgentProfile, CHIEF_NAME, type ChangedBy, ROUTINE_MESSAGE } from "./team.ts";
 
@@ -81,6 +81,8 @@ export const Routines = defineDoc<{ routines: Routine[] }>({
   version: 1,
   scope: "session",
   initial: () => ({ routines: [] }),
+  // Small and changed now and then: a full base every 50 changes keeps replay short.
+  checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= 50,
 });
 
 /** `data` of a `ROUTINE_MESSAGE` entry. */
@@ -608,7 +610,7 @@ export function routinesExtension(
     throw error;
   };
 
-  const routineName = Type.String({
+  const routineName = str({
     minLength: 1,
     description: "The routine's name, as list_routines shows it",
   });
@@ -647,7 +649,7 @@ export function routinesExtension(
       defineTool({
         name: "list_routines",
         description: "List routines with their schedule, next run, and latest result.",
-        parameters: Type.Object({}),
+        parameters: obj({}),
         replay: "safe",
         execute: async (_args, api, context) => {
           const { roster, self } = await caller(api, api.conversationId, context);
@@ -673,26 +675,26 @@ export function routinesExtension(
         name: "create_routine",
         description:
           "Set up a routine: a prompt an agent receives on a schedule. Returns its next run once created.",
-        parameters: Type.Object({
-          name: Type.String({
+        parameters: obj({
+          name: str({
             minLength: 1,
             maxLength: NAME_LENGTH,
             description: "Short and distinct, e.g. Morning briefing",
           }),
-          prompt: Type.String({
+          prompt: str({
             minLength: 1,
             description: "What the agent is asked each time, self-contained",
           }),
-          schedule: Type.String({
+          schedule: str({
             minLength: 1,
             description: "Five-field cron, e.g. `0 9 * * 1-5` for 09:00 on weekdays",
           }),
-          timeZone: Type.String({
+          timeZone: str({
             minLength: 1,
             description: "IANA time zone the schedule is read in, e.g. Europe/Lisbon",
           }),
-          agent: Type.Optional(
-            Type.String({
+          agent: opt(
+            str({
               description:
                 "Who runs it, by name; defaults to you. Only the Chief of Staff can choose another agent.",
             }),
@@ -745,15 +747,13 @@ export function routinesExtension(
         name: "update_routine",
         description:
           "Change a routine's name, prompt, schedule, or time zone, or pause and resume it. Omitted fields stay.",
-        parameters: Type.Object({
+        parameters: obj({
           routine: routineName,
-          name: Type.Optional(
-            Type.String({ minLength: 1, maxLength: NAME_LENGTH, description: "New name" }),
-          ),
-          prompt: Type.Optional(Type.String({ minLength: 1, description: "New prompt" })),
-          schedule: Type.Optional(Type.String({ minLength: 1, description: "New cron schedule" })),
-          timeZone: Type.Optional(Type.String({ minLength: 1, description: "New IANA time zone" })),
-          enabled: Type.Optional(Type.Boolean({ description: "false pauses it, true resumes it" })),
+          name: opt(str({ minLength: 1, maxLength: NAME_LENGTH, description: "New name" })),
+          prompt: opt(str({ minLength: 1, description: "New prompt" })),
+          schedule: opt(str({ minLength: 1, description: "New cron schedule" })),
+          timeZone: opt(str({ minLength: 1, description: "New IANA time zone" })),
+          enabled: opt(bool({ description: "false pauses it, true resumes it" })),
         }),
         replay: "safe",
         execute: async ({ routine, ...changes }, api, context) => {
@@ -787,7 +787,7 @@ export function routinesExtension(
         name: "delete_routine",
         description:
           "Remove a routine for good. To stop it for a while, pause it with update_routine.",
-        parameters: Type.Object({ routine: routineName }),
+        parameters: obj({ routine: routineName }),
         replay: "safe",
         execute: async ({ routine }, api, context) => {
           const { self } = await caller(api, api.conversationId, context);

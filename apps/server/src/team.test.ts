@@ -77,6 +77,8 @@ test("a new workspace starts with only the Chief of Staff, once", async () => {
     "staff",
     "skills",
     "routines",
+    "memory",
+    "tasks",
   ]);
   expect(agent.tools.map((tool) => tool.name)).toEqual([
     "list_agents",
@@ -88,6 +90,23 @@ test("a new workspace starts with only the Chief of Staff, once", async () => {
     "create_routine",
     "update_routine",
     "delete_routine",
+    "remember",
+    "forget",
+    "list_pages",
+    "read_page",
+    "write_page",
+    "edit_page",
+    "move_page",
+    "delete_page",
+    "search_memory",
+    "create_task",
+    "list_tasks",
+    "read_task",
+    "update_task",
+    "comment_task",
+    "save_artifact",
+    "read_artifact",
+    "promote_artifact",
   ]);
 
   await open.close();
@@ -138,6 +157,8 @@ test("the Chief of Staff creates a specialist and gets its answer back", async (
     "team",
     "skills",
     "routines",
+    "memory",
+    "tasks",
   ]);
   const { messages, entries } = await conversation.context(BACKGROUND_CONTEXT);
   const system = messages.find((message) => message.role === "system");
@@ -343,4 +364,48 @@ test("the person can rename the Chief of Staff, which keeps its title", async ()
     isError: false,
     text: "Sent to Pip. Its answer stays in its own conversation.",
   });
+});
+
+test("agents get an icon from the Chief of Staff or the person, and can go back to the default", async () => {
+  const { faux, open, roster, send, results } = await setup();
+  const [chief] = await roster();
+
+  faux.setResponses([
+    fauxAssistantMessage(
+      fauxToolCall("create_agent", {
+        name: "Researcher",
+        description: "Finds sources.",
+        instructions: "You research.",
+        icon: "search",
+      }),
+      { stopReason: "toolUse" },
+    ),
+    fauxAssistantMessage(
+      fauxToolCall("update_agent", {
+        agent: "Researcher",
+        icon: "microscope",
+        reason: "Closer to lab work",
+      }),
+      { stopReason: "toolUse" },
+    ),
+    fauxAssistantMessage("Done."),
+  ]);
+  await send(chief!.id, "Set up a researcher");
+  expect((await results(chief!.id)).every((result) => !result.isError)).toBe(true);
+
+  const researcher = (await roster())[1]!;
+  expect(researcher).toMatchObject({ icon: "microscope", revision: 2 });
+  expect(researcher.changes?.at(-1)).toMatchObject({ fields: ["icon"] });
+
+  // The same icon again changes nothing; null goes back to the default.
+  await open.harness.commit(
+    (tx) => open.team.updateAgent(tx, researcher.id, { icon: "microscope" }),
+    BACKGROUND_CONTEXT,
+  );
+  expect((await roster())[1]).toMatchObject({ revision: 2 });
+  await open.harness.commit(
+    (tx) => open.team.updateAgent(tx, researcher.id, { icon: null }),
+    BACKGROUND_CONTEXT,
+  );
+  expect((await roster())[1]).not.toHaveProperty("icon");
 });

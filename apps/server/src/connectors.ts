@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { type ImageContent, type TextContent, Type } from "@earendil-works/pi-ai";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import {
   type ConversationId,
   defineExtension,
@@ -11,6 +11,7 @@ import {
   type ToolExecutionResult,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { str, opt, obj, unknown, unsafe, map, oneOf } from "@earendil-works/pi-schema";
 import {
   type OAuthClientProvider,
   UnauthorizedError,
@@ -711,10 +712,8 @@ function apiExtensions(record: Extract<ConnectorRecord, { kind: "api" }>, owner:
     }
   }
 
-  const path = Type.String({ minLength: 1, description: `Path under ${base}, such as users/42` });
-  const query = Type.Optional(
-    Type.Record(Type.String(), Type.String(), { description: "Query parameters" }),
-  );
+  const path = str({ minLength: 1, description: `Path under ${base}, such as users/42` });
+  const query = opt(map(str(), { description: "Query parameters" }));
   return [
     defineExtension({
       name: names.read,
@@ -733,7 +732,7 @@ function apiExtensions(record: Extract<ConnectorRecord, { kind: "api" }>, owner:
         defineTool({
           name: toolName(record.slug, "get"),
           description: `GET a path of ${record.name} (${base}).`,
-          parameters: Type.Object({ path, query }),
+          parameters: obj({ path, query }),
           replay: "safe",
           execute: async (args, api, context) =>
             denied(owner, record, api, false) ??
@@ -747,13 +746,11 @@ function apiExtensions(record: Extract<ConnectorRecord, { kind: "api" }>, owner:
         defineTool({
           name: toolName(record.slug, "request"),
           description: `Send a request that changes something in ${record.name} (${base}). ${writeNote}`,
-          parameters: Type.Object({
-            method: Type.Union(
-              ["POST", "PUT", "PATCH", "DELETE"].map((method) => Type.Literal(method)),
-            ),
+          parameters: obj({
+            method: oneOf(["POST", "PUT", "PATCH", "DELETE"] as const),
             path,
             query,
-            body: Type.Optional(Type.Unknown({ description: "JSON body" })),
+            body: opt(unknown({ description: "JSON body" })),
           }),
           replay: "unsafe",
           execute: async (args, api, context) =>
@@ -954,7 +951,7 @@ class McpRuntime {
     return defineTool({
       name: toolName(record.slug, tool.name),
       description,
-      parameters: Type.Unsafe<Record<string, unknown>>(tool.inputSchema),
+      parameters: unsafe<Record<string, unknown>>(tool.inputSchema),
       replay: write ? "unsafe" : "safe",
       execute: async (args, api, context) => {
         const refused = denied(this.#owner, this.#record(), api, write);

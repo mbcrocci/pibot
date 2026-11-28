@@ -3,6 +3,7 @@ import type { ModelRef } from "@earendil-works/pi-durable";
 
 /** Models the person can pick in the web app, in menu order. */
 export const SELECTABLE_MODELS: readonly ModelRef[] = [
+  { provider: "openai", modelId: "gpt-6.2-sol" },
   { provider: "openai", modelId: "gpt-6.1-sol" },
   { provider: "openai", modelId: "gpt-6-luna" },
   { provider: "openai", modelId: "gpt-6-astra" },

@@ -1,0 +1,854 @@
+import { type AgentSummary, iconOf, Me, ModelChoice, TasksTag } from "#domain/Api";
+import { ArtifactRef, taskArtifacts } from "#domain/ArtifactRef";
+import type { AgentDoc } from "#domain/Transcript";
+import { emptyTranscript } from "#domain/Transcript";
+import { GetModels } from "#queries/GetModels";
+import { ListRoutines } from "#queries/ListRoutines";
+import { ListSkills } from "#queries/ListSkills";
+import { ListTasks } from "#queries/ListTasks";
+import { WatchAgent } from "#queries/WatchAgent";
+import { WatchAgents } from "#queries/WatchAgents";
+import { Api } from "#services/Api";
+import { Browser, Seen } from "#services/Browser";
+import { Command, Component, Router, UiSchema, UiStruct } from "@effect/ui";
+import { Dialog, Menu } from "@effect/ui-kit";
+import { Html, HtmlSubscription } from "@effect/ui/html";
+import { Effect, Layer, Schema } from "effect";
+import { AsyncResult } from "effect/reactivity";
+import {
+  AlarmClock,
+  BookOpen,
+  Bot,
+  Brain,
+  Cable,
+  ChevronsUpDown,
+  ClipboardList,
+  LogOut,
+  PanelLeft,
+  Pencil,
+  Plus,
+  ScrollText,
+} from "lucide";
+import { agentRoute, AppRoute } from "../routes.ts";
+import { AgentDialog } from "./AgentDialog.ts";
+import { AGENT_ICON_NODES } from "./agentIcons.ts";
+import { ArtifactPanel } from "./ArtifactPanel.ts";
+import { Chat } from "./Chat.ts";
+import { ConnectorsPanel } from "./ConnectorsPanel.ts";
+import { MemoryPanel } from "./MemoryPanel.ts";
+import { ModelSelector } from "./ModelSelector.ts";
+import { RoutinesPanel } from "./RoutinesPanel.ts";
+import { SkillsPanel } from "./SkillsPanel.ts";
+import { SystemPromptPanel } from "./SystemPromptPanel.ts";
+import { TasksPanel } from "./TasksPanel.ts";
+import { Button, Icon, menuItemClass, menuPopupClass, Spinner } from "./ui.ts";
+
+const CHIEF_SUGGESTIONS = [
+  "What can you and your team do for me?",
+  "Set me up with a research assistant",
+  "Plan my week with me",
+  "Create a writer who drafts in my voice",
+];
+
+const Panel = Schema.Literals([
+  "none",
+  "create",
+  "edit",
+  "skills",
+  "routines",
+  "prompt",
+  "connectors",
+  "memory",
+  "tasks",
+  "artifact",
+]);
+type Panel = typeof Panel.Type;
+
+const WorkspaceMessage = UiSchema.TaggedEnum({
+  ChangedAgents: {},
+  ChangedAgentView: {},
+  CompletedLoadSeen: { seen: Seen },
+  RequestedSendChat: { text: Schema.String },
+  RequestedStopChat: {},
+  RequestedOpenChatArtifact: { artifact: ArtifactRef },
+  FailedSendMessage: { error: Schema.String },
+  FailedStopAgent: { error: Schema.String },
+  PickedModelChoice: { choice: ModelChoice },
+  FailedUpdateAgentModel: { error: Schema.String },
+  ToggledModelMenu: { open: Schema.Boolean },
+  ToggledLevelMenu: { open: Schema.Boolean },
+  ToggledAccountMenu: { open: Schema.Boolean },
+  PickedAccountAction: { value: Schema.String },
+  ClickedPanel: { panel: Panel },
+  RequestedClosePanel: {},
+  SettledPanel: {},
+  SavedAgentDialog: { id: Schema.Number },
+  RemovedAgentDialog: {},
+  ClickedSidebarToggle: {},
+  PressedSidebarShortcut: {},
+  ChangedMobile: { mobile: Schema.Boolean },
+  ClickedAgentLink: {},
+  RequestedCloseMobileSidebar: {},
+});
+
+export const WorkspaceEvents = UiSchema.TaggedEnum({ RequestedSignOut: {} });
+
+class LoadSeen extends Command.Service<LoadSeen>()("workspace/LoadSeen", {
+  success: WorkspaceMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Browser.useSync(
+      (browser) => () =>
+        Effect.map(browser.loadSeen, (seen) => WorkspaceMessage.CompletedLoadSeen({ seen })),
+    ),
+  );
+}
+
+/** Fetches the tasks again, so chat links to artifacts saved in other conversations. */
+class RefreshTasks extends Command.Service<RefreshTasks>()("workspace/RefreshTasks", {
+  invalidates: () => [TasksTag],
+  mode: "switch",
+}) {
+  static readonly layer = this.toLayer(() => Effect.void);
+}
+
+class SaveSeen extends Command.Service<SaveSeen>()("workspace/SaveSeen", {
+  args: { seen: Seen },
+  mode: "switch",
+}) {
+  static readonly layer = this.toLayer(
+    Browser.useSync(
+      (browser) =>
+        ({ seen }) =>
+          browser.saveSeen(seen),
+    ),
+  );
+}
+
+class SendMessage extends Command.Service<SendMessage>()("workspace/SendMessage", {
+  args: { id: Schema.Number, text: Schema.String },
+  success: Schema.Union([WorkspaceMessage, Component.Noop]),
+  mode: "queue",
+}) {
+  static readonly layer = this.toLayer(
+    Api.useSync(
+      (api) =>
+        ({ id, text }) =>
+          api.sendMessage(id, text).pipe(
+            Effect.match({
+              onSuccess: () => Component.noop,
+              onFailure: (error) => WorkspaceMessage.FailedSendMessage({ error: error.message }),
+            }),
+          ),
+    ),
+  );
+}
+
+class StopAgent extends Command.Service<StopAgent>()("workspace/StopAgent", {
+  args: { id: Schema.Number },
+  success: Schema.Union([WorkspaceMessage, Component.Noop]),
+}) {
+  static readonly layer = this.toLayer(
+    Api.useSync(
+      (api) =>
+        ({ id }) =>
+          api.stopAgent(id).pipe(
+            Effect.match({
+              onSuccess: () => Component.noop,
+              onFailure: (error) => WorkspaceMessage.FailedStopAgent({ error: error.message }),
+            }),
+          ),
+    ),
+  );
+}
+
+class UpdateAgentModel extends Command.Service<UpdateAgentModel>()("workspace/UpdateAgentModel", {
+  args: { id: Schema.Number, choice: ModelChoice },
+  success: Schema.Union([WorkspaceMessage, Component.Noop]),
+  mode: "switch",
+}) {
+  static readonly layer = this.toLayer(
+    Api.useSync(
+      (api) =>
+        ({ id, choice }) =>
+          api.updateAgent(id, choice).pipe(
+            Effect.match({
+              onSuccess: () => Component.noop,
+              onFailure: (error) =>
+                WorkspaceMessage.FailedUpdateAgentModel({ error: error.message }),
+            }),
+          ),
+    ),
+  );
+}
+
+const sameChoice = (a: ModelChoice | undefined | null, b: ModelChoice | undefined | null) =>
+  a?.model.provider === b?.model.provider &&
+  a?.model.modelId === b?.model.modelId &&
+  a?.thinkingLevel === b?.thinkingLevel;
+
+const storedChoiceOf = (doc: AgentDoc | undefined): ModelChoice | undefined =>
+  doc?.model && doc.thinkingLevel
+    ? { model: doc.model, thinkingLevel: doc.thinkingLevel }
+    : undefined;
+
+/** Without a selection, or after the selected agent is removed, the Chief of Staff shows. */
+const agentOf = (agents: ReadonlyArray<AgentSummary> | undefined, selected: number | null) =>
+  agents?.find((item) => item.id === selected) ?? agents?.find((item) => item.role === "chief");
+
+/**
+ * Marks agents seen: one this browser has never seen counts as seen, and the agent on screen is seen up to its
+ * newest entry. Returns `null` when nothing changed.
+ */
+const markSeen = (
+  seen: Seen,
+  agents: ReadonlyArray<AgentSummary>,
+  activeId: number | undefined,
+): Seen | null => {
+  let changed = false;
+  const next: Record<string, number> = { ...seen };
+  for (const { id, lastEntryId } of agents) {
+    const known = next[id];
+    if (known === undefined || (id === activeId && known < lastEntryId)) {
+      next[id] = lastEntryId;
+      changed = true;
+    }
+  }
+  return changed ? next : null;
+};
+
+type AgentStatus = "working" | "done" | undefined;
+
+const WorkspaceDef = Html.component({
+  name: "Workspace",
+  props: Schema.Struct({ me: Me, selected: Schema.NullOr(Schema.Number) }),
+  model: Schema.Struct({
+    /** A sent message shows right away, until the transcript has a user turn for it. */
+    pending: Schema.NullOr(
+      Schema.Struct({ agentId: Schema.Number, text: Schema.String, after: Schema.Number }),
+    ),
+    error: Schema.NullOr(Schema.String),
+    panel: Panel,
+    /** The artifact the `artifact` panel shows. */
+    artifact: Schema.NullOr(ArtifactRef),
+    /** False while the panel plays its exit, until it settles and `panel` goes back to `none`. */
+    panelOpen: Schema.Boolean,
+    /** The latest pick shows at once, until the agent's stored choice catches up. */
+    switching: Schema.NullOr(ModelChoice),
+    /** The newest entry the person has seen of each agent; null until loaded. */
+    seen: Schema.NullOr(Seen),
+    sidebarOpen: Schema.Boolean,
+    mobile: Schema.Boolean,
+    mobileSidebarOpen: Schema.Boolean,
+    modelMenu: Schema.Boolean,
+    levelMenu: Schema.Boolean,
+    accountMenu: Schema.Boolean,
+  }),
+  message: WorkspaceMessage,
+  events: WorkspaceEvents,
+  queries: {
+    agents: {
+      query: WatchAgents,
+      args: () => ({}),
+      onChange: () => WorkspaceMessage.ChangedAgents(),
+    },
+    live: {
+      query: WatchAgent,
+      args: ({ props, queries }) => {
+        const agent = agentOf(
+          AsyncResult.isSuccess(queries.agents) ? queries.agents.value : undefined,
+          props.selected,
+        );
+        return agent === undefined ? undefined : { id: agent.id };
+      },
+      // Never show the previous agent's conversation under the next one.
+      dropPrevious: true,
+      onChange: () => WorkspaceMessage.ChangedAgentView(),
+    },
+    catalog: { query: GetModels, args: () => ({}) },
+    ownSkills: {
+      query: ListSkills,
+      args: ({ props, queries }) => {
+        const agent = agentOf(
+          AsyncResult.isSuccess(queries.agents) ? queries.agents.value : undefined,
+          props.selected,
+        );
+        return agent === undefined
+          ? undefined
+          : { owner: { kind: "agent", agentId: agent.id } as const };
+      },
+    },
+    personSkills: { query: ListSkills, args: () => ({ owner: { kind: "person" } as const }) },
+    routines: { query: ListRoutines, args: () => ({}) },
+    tasks: { query: ListTasks, args: () => ({}) },
+  },
+  restore: (model) =>
+    UiStruct.evolve(model, {
+      pending: null,
+      panel: "none",
+      artifact: null,
+      panelOpen: false,
+      switching: null,
+      modelMenu: false,
+      levelMenu: false,
+      accountMenu: false,
+      mobileSidebarOpen: false,
+    }),
+});
+
+const agentsOf = (result: AsyncResult.AsyncResult<ReadonlyArray<AgentSummary>, unknown>) =>
+  AsyncResult.isSuccess(result) ? result.value : undefined;
+
+/** Records what the person has now seen, and saves it. */
+const noteSeen = WorkspaceDef.update(($) => {
+  const agents = agentsOf($.queries.agents);
+  if ($.model.seen === null || agents === undefined) return $.model;
+  const next = markSeen($.model.seen, agents, agentOf(agents, $.props.selected)?.id);
+  return next === null ? $.model : $.evolve({ seen: next }).run(SaveSeen.make({ seen: next }));
+});
+
+const closeMenus = { modelMenu: false, levelMenu: false, accountMenu: false } as const;
+
+const toggleSidebar = WorkspaceDef.update(($) =>
+  $.model.mobile
+    ? $.evolve({ mobileSidebarOpen: (open) => !open })
+    : $.evolve({ sidebarOpen: (open) => !open }),
+);
+
+const StatusIndicator = WorkspaceDef.fragment((h, status: AgentStatus) =>
+  status === "working"
+    ? h.span
+        .attr("title", "Working")
+        .class("ml-auto flex shrink-0 items-center")
+        .children(Spinner(h, "text-muted-foreground"), h.span.class("sr-only").children("Working"))
+    : status === "done"
+      ? h.span
+          .attr("title", "New reply")
+          .class("ml-auto flex size-4 shrink-0 items-center justify-center")
+          .children(
+            h.span.class("size-2 rounded-full bg-blue-500"),
+            h.span.class("sr-only").children("New reply"),
+          )
+      : null,
+);
+
+/** A header button's label, which narrow screens drop for the icon alone. */
+const Label = <M>(h: Html.H<M>, text: string) => h.span.class("hidden sm:inline").children(text);
+
+const sidebarButtonClass =
+  "peer/menu-button flex w-full cursor-pointer items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm outline-hidden ring-sidebar-ring transition-[width,height,padding] hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium aria-[current=page]:text-sidebar-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate";
+
+const AgentIcon = WorkspaceDef.fragment((h, agent: AgentSummary) =>
+  Icon(h, AGENT_ICON_NODES[iconOf(agent)]),
+);
+
+const SidebarContent = WorkspaceDef.fragment(
+  (
+    h,
+    model: { readonly accountMenu: boolean },
+    agents: ReadonlyArray<AgentSummary> | undefined,
+    activeId: number | undefined,
+    statusOf: (agent: AgentSummary) => AgentStatus,
+  ) => {
+    const { me } = h.props;
+    return h.div.class("flex h-full w-full flex-col bg-sidebar text-sidebar-foreground").children(
+      h.div
+        .class("flex flex-col gap-2 p-2")
+        .children(
+          h.div
+            .class("flex items-center gap-2 px-2 pt-1")
+            .children(
+              Icon(h, Bot, "size-4 text-muted-foreground"),
+              h.span.class("font-medium").children("pibot"),
+            ),
+        ),
+      h.div.class("flex min-h-0 flex-1 flex-col gap-2 overflow-auto").children(
+        h.div.class("relative flex w-full min-w-0 flex-col p-2").children(
+          h.div
+            .class(
+              "flex h-8 shrink-0 items-center rounded-md px-2 text-xs font-medium text-sidebar-foreground/70",
+            )
+            .children("Agents"),
+          h.button
+            .attrs({ type: "button", title: "New agent" })
+            .class(
+              "absolute top-3.5 right-3 flex aspect-square w-5 cursor-pointer items-center justify-center rounded-md p-0 text-sidebar-foreground outline-hidden ring-sidebar-ring transition-transform hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0",
+            )
+            .on("click", WorkspaceMessage.ClickedPanel({ panel: "create" }))
+            .children(Icon(h, Plus), h.span.class("sr-only").children("New agent")),
+          h.ul.class("flex w-full min-w-0 flex-col gap-0 text-sm").children(
+            agents === undefined
+              ? [0, 1, 2].map((index) =>
+                  h.li
+                    .key(String(index))
+                    .class("flex h-8 items-center gap-2 rounded-md px-2")
+                    .children(
+                      h.div.class("size-4 animate-pulse rounded-md bg-muted"),
+                      h.div
+                        .class("h-4 flex-1 animate-pulse rounded-md bg-muted")
+                        .style({ maxWidth: `${50 + index * 15}%` }),
+                    ),
+                )
+              : agents.map((agent) =>
+                  h.li
+                    .key(String(agent.id))
+                    .class("group/menu-item relative")
+                    .children(
+                      h.a
+                        .attrs({
+                          href: AppRoute.print(
+                            agentRoute(agent.role === "chief" ? undefined : agent.id),
+                          ),
+                          title: agent.description || undefined,
+                          "aria-current": agent.id === activeId ? "page" : undefined,
+                        })
+                        .class(sidebarButtonClass, "h-8")
+                        .on("click", WorkspaceMessage.ClickedAgentLink())
+                        .children(
+                          AgentIcon(h, agent),
+                          h.span.class("truncate").children(agent.name),
+                          StatusIndicator(h, statusOf(agent)),
+                        ),
+                    ),
+                ),
+          ),
+        ),
+      ),
+      h.div.class("flex flex-col gap-2 p-2").children(
+        h.button
+          .attr("type", "button")
+          .class(sidebarButtonClass, "h-8")
+          .on("click", WorkspaceMessage.ClickedPanel({ panel: "tasks" }))
+          .children(Icon(h, ClipboardList), h.span.children("Tasks")),
+        h.button
+          .attr("type", "button")
+          .class(sidebarButtonClass, "h-8")
+          .on("click", WorkspaceMessage.ClickedPanel({ panel: "memory" }))
+          .children(Icon(h, Brain), h.span.children("Memory")),
+        h.button
+          .attr("type", "button")
+          .class(sidebarButtonClass, "h-8")
+          .on("click", WorkspaceMessage.ClickedPanel({ panel: "connectors" }))
+          .children(Icon(h, Cable), h.span.children("Connectors")),
+        Menu(h, {
+          props: {
+            open: model.accountMenu,
+            side: "top",
+            align: "end",
+            sideOffset: 4,
+            items: [{ value: "sign-out", label: "Sign out" }],
+          },
+          onEmit: {
+            RequestedOpen: () => WorkspaceMessage.ToggledAccountMenu({ open: true }),
+            RequestedClose: () => WorkspaceMessage.ToggledAccountMenu({ open: false }),
+            Picked: ({ value }) => WorkspaceMessage.PickedAccountAction({ value }),
+            Highlighted: () => undefined,
+            RequestedQuery: () => undefined,
+            Settled: () => undefined,
+          },
+          view: (accountMenu) =>
+            h.div.class("contents").children(
+              accountMenu
+                .trigger({ element: h.button.attr("type", "button") })
+                .class(sidebarButtonClass, "h-12")
+                .children(
+                  h.div
+                    .class("flex min-w-0 flex-col text-left")
+                    .children(
+                      h.span
+                        .class("truncate font-medium")
+                        .children(me.name ?? me.email ?? "Signed in"),
+                      me.name !== null &&
+                        me.email !== null &&
+                        h.span.class("truncate text-xs text-muted-foreground").children(me.email),
+                    ),
+                  Icon(h, ChevronsUpDown, "ml-auto"),
+                ),
+              accountMenu
+                .positioner(h.div.class("z-50 outline-none"))
+                .children(
+                  accountMenu
+                    .popup(h.div.class(menuPopupClass, "w-56"))
+                    .children(
+                      h.div
+                        .class("px-1.5 py-1 text-xs font-medium text-muted-foreground")
+                        .children(
+                          "Signed in with ChatGPT",
+                          h.div
+                            .class("font-normal text-muted-foreground")
+                            .children("Your agents keep working after you sign out."),
+                        ),
+                      accountMenu.separator(h.div.class("-mx-1 my-1 h-px bg-border")),
+                      accountMenu
+                        .item({ element: h.div, value: "sign-out" })
+                        .class(
+                          menuItemClass,
+                          "text-destructive data-highlighted:bg-destructive/10 data-highlighted:text-destructive",
+                        )
+                        .children(Icon(h, LogOut), "Sign out"),
+                    ),
+                ),
+            ),
+        }),
+      ),
+    );
+  },
+);
+
+/** The signed-in page: the team in the sidebar, and the conversation with the agent the route picks. */
+export const WorkspaceNoDeps = WorkspaceDef.make({
+  init: ($) =>
+    $.set({
+      pending: null,
+      error: null,
+      panel: "none",
+      artifact: null,
+      panelOpen: false,
+      switching: null,
+      seen: null,
+      sidebarOpen: true,
+      mobile: false,
+      mobileSidebarOpen: false,
+      ...closeMenus,
+    }).run(LoadSeen.make()),
+  update: {
+    // An agent started or finished work, which may have saved artifacts.
+    ChangedAgents: ($) => $.combine(noteSeen, ($) => $.run(RefreshTasks.make())),
+    ChangedAgentView: ($) => {
+      const live = $.queries.live;
+      const stored = AsyncResult.isSuccess(live) ? storedChoiceOf(live.value.view?.doc) : undefined;
+      // The stored choice caught up with the latest pick.
+      const caughtUp = $.model.switching !== null && sameChoice($.model.switching, stored);
+      return caughtUp
+        ? $.combine(($) => $.evolve({ switching: null }), noteSeen)
+        : $.combine(noteSeen);
+    },
+    CompletedLoadSeen: ($, { seen }) => $.combine(($) => $.evolve({ seen }), noteSeen),
+    RequestedSendChat: ($, { text }) => {
+      const agent = agentOf(agentsOf($.queries.agents), $.props.selected);
+      if (agent === undefined) return $.model;
+      const live = $.queries.live;
+      const turns = AsyncResult.isSuccess(live) ? (live.value.view?.transcript.turns ?? []) : [];
+      const after = turns.filter((turn) => turn.role === "user").length;
+      return $.evolve({ error: null, pending: { agentId: agent.id, text, after } }).run(
+        SendMessage.make({ id: agent.id, text }),
+      );
+    },
+    RequestedStopChat: ($) => {
+      const agent = agentOf(agentsOf($.queries.agents), $.props.selected);
+      return agent === undefined ? $.model : $.run(StopAgent.make({ id: agent.id }));
+    },
+    RequestedOpenChatArtifact: ($, { artifact }) =>
+      $.evolve({ panel: "artifact", artifact, panelOpen: true }),
+    FailedSendMessage: ($, { error }) => $.evolve({ pending: null, error }),
+    FailedStopAgent: ($, { error }) => $.evolve({ error }),
+    PickedModelChoice: ($, { choice }) => {
+      const agent = agentOf(agentsOf($.queries.agents), $.props.selected);
+      return agent === undefined
+        ? $.model
+        : $.evolve({ switching: choice, ...closeMenus }).run(
+            UpdateAgentModel.make({ id: agent.id, choice }),
+          );
+    },
+    FailedUpdateAgentModel: ($, { error }) => $.evolve({ switching: null, error }),
+    ToggledModelMenu: ($, { open }) => $.evolve({ modelMenu: open }),
+    ToggledLevelMenu: ($, { open }) => $.evolve({ levelMenu: open }),
+    ToggledAccountMenu: ($, { open }) => $.evolve({ accountMenu: open }),
+    PickedAccountAction: ($, { value }) =>
+      value === "sign-out"
+        ? $.evolve({ accountMenu: false }).emit(WorkspaceEvents.RequestedSignOut())
+        : $.model,
+    ClickedPanel: ($, { panel }) => $.evolve({ panel, panelOpen: true, mobileSidebarOpen: false }),
+    RequestedClosePanel: ($) => $.evolve({ panelOpen: false }),
+    // Another panel may have opened while this one played its exit.
+    SettledPanel: ($) =>
+      $.model.panelOpen ? $.model : $.evolve({ panel: "none", artifact: null }),
+    SavedAgentDialog: ($, { id }) =>
+      $.model.panel === "create"
+        ? $.run(Router.push(AppRoute, agentRoute(id)).pipe(Command.asNoop))
+        : $.model,
+    RemovedAgentDialog: ($) =>
+      $.run(Router.push(AppRoute, agentRoute(undefined)).pipe(Command.asNoop)),
+    ClickedSidebarToggle: toggleSidebar,
+    PressedSidebarShortcut: toggleSidebar,
+    ChangedMobile: ($, { mobile }) => $.evolve({ mobile, mobileSidebarOpen: false }),
+    ClickedAgentLink: ($) => $.evolve({ mobileSidebarOpen: false }),
+    RequestedCloseMobileSidebar: ($) => $.evolve({ mobileSidebarOpen: false }),
+  },
+  subscriptions: () => [
+    HtmlSubscription.onMediaQuery("(max-width: 767px)", (mobile) =>
+      WorkspaceMessage.ChangedMobile({ mobile }),
+    ),
+    // Ctrl+B or Cmd+B shows and hides the sidebar.
+    HtmlSubscription.onDocument(
+      "keydown",
+      ({ key, ctrl, meta }) =>
+        key === "b" && (ctrl || meta) ? WorkspaceMessage.PressedSidebarShortcut() : undefined,
+      { preventDefault: true },
+    ),
+  ],
+  view: (h, model) => {
+    const agents = agentsOf(h.queries.agents);
+    const agent = agentOf(agents, h.props.selected);
+    const live = AsyncResult.isSuccess(h.queries.live) ? h.queries.live.value : undefined;
+    const view = live?.view ?? undefined;
+    const transcript = view?.transcript ?? emptyTranscript;
+    const userTurns = transcript.turns.filter((turn) => turn.role === "user").length;
+    const pending =
+      model.pending !== null &&
+      model.pending.agentId === agent?.id &&
+      userTurns <= model.pending.after
+        ? model.pending.text
+        : null;
+    const catalog = AsyncResult.isSuccess(h.queries.catalog) ? h.queries.catalog.value : undefined;
+    const choice = model.switching ?? storedChoiceOf(view?.doc) ?? catalog?.default;
+    const chief = agent?.role === "chief";
+    const ownSkills = AsyncResult.isSuccess(h.queries.ownSkills) ? h.queries.ownSkills.value : [];
+    const personSkills = AsyncResult.isSuccess(h.queries.personSkills)
+      ? h.queries.personSkills.value
+      : [];
+    const ownNames = new Set(ownSkills.map((skill) => skill.name));
+    const skillCount =
+      ownSkills.length + personSkills.filter((skill) => !ownNames.has(skill.name)).length;
+    const routineCount = AsyncResult.isSuccess(h.queries.routines)
+      ? h.queries.routines.value.filter((routine) => routine.agentId === agent?.id).length
+      : 0;
+    const artifacts = AsyncResult.isSuccess(h.queries.tasks)
+      ? taskArtifacts(h.queries.tasks.value)
+      : [];
+    const activeId = agent?.id;
+    const statusOf = (item: AgentSummary): AgentStatus => {
+      if (item.working) return "working";
+      const known = model.seen?.[item.id];
+      return item.id !== activeId && known !== undefined && item.lastEntryId > known
+        ? "done"
+        : undefined;
+    };
+    const panelEvents = {
+      RequestedClose: () => WorkspaceMessage.RequestedClosePanel(),
+      Settled: () => WorkspaceMessage.SettledPanel(),
+    };
+
+    return h.div.class("flex min-h-svh w-full").children(
+      // No animation: Ctrl+B toggles it, and a frequent keyboard action should feel instant.
+      !model.mobile &&
+        model.sidebarOpen &&
+        h.aside
+          .class("sticky top-0 h-svh w-64 shrink-0 overflow-hidden border-r border-sidebar-border")
+          .children(SidebarContent(h, model, agents, activeId, statusOf)),
+      model.mobile &&
+        Dialog(h, {
+          key: "mobile-sidebar",
+          props: { open: model.mobileSidebarOpen },
+          onEmit: {
+            RequestedOpen: () => undefined,
+            RequestedClose: () => WorkspaceMessage.RequestedCloseMobileSidebar(),
+            Settled: () => undefined,
+          },
+          view: (dialog) =>
+            h.div
+              .class("contents")
+              .children(
+                dialog
+                  .portal(h.dialog)
+                  ?.children(
+                    dialog.backdrop(
+                      h.div.class(
+                        "fixed inset-0 z-50 bg-black/10 transition-opacity duration-200 ease-out data-ending-style:duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0",
+                      ),
+                    ),
+                    dialog
+                      .popup(
+                        h.div.class(
+                          "fixed inset-y-0 left-0 z-50 flex h-full w-72 flex-col border-r outline-none transition-[translate] duration-300 ease-drawer data-ending-style:duration-200 data-ending-style:ease-out data-starting-style:-translate-x-full data-ending-style:-translate-x-full",
+                        ),
+                      )
+                      .children(
+                        dialog.title(h.h2).class("sr-only").children("Sidebar"),
+                        SidebarContent(h, model, agents, activeId, statusOf),
+                      ),
+                  ),
+              ),
+        }),
+
+      h.main.class("relative flex h-dvh w-full min-w-0 flex-1 flex-col bg-background").children(
+        agent !== undefined &&
+          h.header.class("flex items-center justify-between gap-4 border-b px-4 py-3").children(
+            h.div
+              .class("flex min-w-0 items-center gap-2")
+              .children(
+                Button(h, "ghost", "icon-sm")
+                  .attr("title", "Toggle sidebar (Ctrl+B)")
+                  .on("click", WorkspaceMessage.ClickedSidebarToggle())
+                  .children(Icon(h, PanelLeft), h.span.class("sr-only").children("Toggle sidebar")),
+                h.span
+                  .class("flex shrink-0 text-muted-foreground [&_svg]:size-4")
+                  .children(AgentIcon(h, agent)),
+                h.span.class("truncate font-medium").children(agent.name),
+              ),
+            h.div.class("flex shrink-0 items-center gap-1 sm:gap-2").children(
+              live !== undefined &&
+                !live.connected &&
+                h.span.class("self-end text-xs text-muted-foreground").children("Reconnecting…"),
+              Button(h, "outline", "sm")
+                .attr("aria-label", "Skills")
+                .on("click", WorkspaceMessage.ClickedPanel({ panel: "skills" }))
+                .children(
+                  Icon(h, BookOpen),
+                  Label(h, "Skills"),
+                  skillCount > 0 &&
+                    h.span.class("text-muted-foreground").children(String(skillCount)),
+                ),
+              Button(h, "outline", "sm")
+                .attr("aria-label", "Routines")
+                .on("click", WorkspaceMessage.ClickedPanel({ panel: "routines" }))
+                .children(
+                  Icon(h, AlarmClock),
+                  Label(h, "Routines"),
+                  routineCount > 0 &&
+                    h.span.class("text-muted-foreground").children(String(routineCount)),
+                ),
+              view?.systemPrompt != null &&
+                Button(h, "outline", "sm")
+                  .attr("aria-label", "System prompt")
+                  .on("click", WorkspaceMessage.ClickedPanel({ panel: "prompt" }))
+                  .children(Icon(h, ScrollText), Label(h, "System prompt")),
+              Button(h, "outline", "sm")
+                .attr("aria-label", "Edit")
+                .on("click", WorkspaceMessage.ClickedPanel({ panel: "edit" }))
+                .children(Icon(h, Pencil), Label(h, "Edit")),
+            ),
+          ),
+        agent !== undefined &&
+          Chat(h, {
+            key: String(agent.id),
+            props: {
+              transcript,
+              pending,
+              loading: live === undefined || live.view === null,
+              icon: iconOf(agent),
+              empty: chief
+                ? {
+                    title: "Your Chief of Staff",
+                    description:
+                      "Tell it what you need. It answers, hands work to the right agent, and builds your team as you go.",
+                  }
+                : {
+                    title: agent.name,
+                    description: agent.description || "A specialist on your team.",
+                  },
+              suggestions: chief ? CHIEF_SUGGESTIONS : [],
+              placeholder: `Message ${agent.name}…`,
+              artifacts,
+            },
+            onEmit: {
+              RequestedSend: ({ text }) => WorkspaceMessage.RequestedSendChat({ text }),
+              RequestedStop: () => WorkspaceMessage.RequestedStopChat(),
+              RequestedOpenArtifact: ({ artifact }) =>
+                WorkspaceMessage.RequestedOpenChatArtifact({ artifact }),
+            },
+            slots: {
+              composer:
+                catalog !== undefined && choice !== undefined
+                  ? h.div.class("flex items-center gap-2").children(
+                      ModelSelector(h, {
+                        models: catalog.models,
+                        value: choice,
+                        modelMenuOpen: model.modelMenu,
+                        levelMenuOpen: model.levelMenu,
+                        onModelMenu: (open) => WorkspaceMessage.ToggledModelMenu({ open }),
+                        onLevelMenu: (open) => WorkspaceMessage.ToggledLevelMenu({ open }),
+                        onChange: (choice) => WorkspaceMessage.PickedModelChoice({ choice }),
+                      }),
+                    )
+                  : null,
+            },
+          }),
+        model.error !== null &&
+          h.div
+            .attr("role", "alert")
+            .class(
+              "fixed inset-x-0 bottom-28 mx-auto w-fit rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive",
+            )
+            .children(model.error),
+      ),
+
+      (model.panel === "create" || (model.panel === "edit" && agent !== undefined)) &&
+        AgentDialog(h, {
+          key: model.panel === "create" ? "create" : `edit:${agent?.id}`,
+          props: {
+            agent: model.panel === "edit" ? (agent ?? null) : null,
+            agents: agents ?? [],
+            initialInstructions: view?.doc.instructions ?? "",
+            open: model.panelOpen,
+          },
+          onEmit: {
+            Saved: ({ agent }) => WorkspaceMessage.SavedAgentDialog({ id: agent.id }),
+            Removed: () => WorkspaceMessage.RemovedAgentDialog(),
+            ...panelEvents,
+          },
+        }),
+      model.panel === "skills" &&
+        agent !== undefined &&
+        SkillsPanel(h, {
+          key: String(agent.id),
+          props: { agent, open: model.panelOpen },
+          onEmit: panelEvents,
+        }),
+      model.panel === "routines" &&
+        agent !== undefined &&
+        RoutinesPanel(h, {
+          key: String(agent.id),
+          props: { agent, agents: agents ?? [], open: model.panelOpen },
+          onEmit: panelEvents,
+        }),
+      model.panel === "prompt" &&
+        view?.systemPrompt != null &&
+        SystemPromptPanel(h, {
+          props: { prompt: view.systemPrompt, open: model.panelOpen },
+          onEmit: panelEvents,
+        }),
+      model.panel === "connectors" &&
+        ConnectorsPanel(h, {
+          props: { agents: agents ?? [], open: model.panelOpen },
+          onEmit: panelEvents,
+        }),
+      model.panel === "tasks" &&
+        TasksPanel(h, {
+          props: { agents: agents ?? [], open: model.panelOpen },
+          onEmit: panelEvents,
+        }),
+      model.panel === "artifact" &&
+        model.artifact !== null &&
+        ArtifactPanel(h, {
+          key: `${model.artifact.taskId}/${model.artifact.name}`,
+          props: { artifact: model.artifact, agents: agents ?? [], open: model.panelOpen },
+          onEmit: panelEvents,
+        }),
+      model.panel === "memory" &&
+        MemoryPanel(h, {
+          props: { agents: agents ?? [], open: model.panelOpen },
+          onEmit: panelEvents,
+        }),
+    );
+  },
+});
+
+export const Workspace = WorkspaceNoDeps.pipe(
+  Component.provide(
+    Layer.mergeAll(
+      LoadSeen.layer,
+      SaveSeen.layer,
+      SendMessage.layer,
+      StopAgent.layer,
+      UpdateAgentModel.layer,
+      WatchAgents.layer,
+      WatchAgent.layer,
+      GetModels.layer,
+      ListSkills.layer,
+      ListRoutines.layer,
+      ListTasks.layer,
+      RefreshTasks.layer,
+    ).pipe(Layer.provide([Api.layer, Browser.layer])),
+  ),
+);

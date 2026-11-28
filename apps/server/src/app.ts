@@ -9,9 +9,11 @@ import type { SignIn } from "./auth.ts";
 import { ConnectorError, type Connectors, type OAuthCallbacks } from "./connectors.ts";
 import type { AppDatabase, User } from "./db.ts";
 import { catalog, choiceFor, validateChoice } from "./models.ts";
+import { type FactOwner, Memory, MemoryError, memory, type PageChanges } from "./memory.ts";
 import { type RoutineChanges, RoutineError } from "./routines.ts";
+import { STATUSES, TaskError, type TaskStatus } from "./tasks.ts";
 import { MAX_SKILL_BYTES, type SkillFiles, type SkillScope, SkillError, unzip } from "./skills.ts";
-import { Roster, TeamError } from "./team.ts";
+import { isAgentIcon, Roster, TeamError } from "./team.ts";
 import type { Workspace } from "./workspace.ts";
 
 const SESSION_COOKIE = "pibot_session";
@@ -43,6 +45,12 @@ const callbackPage = (title: string, message: string, ok: boolean) =>
 ${ok ? "<script>setTimeout(() => window.close(), 1500)</script>" : ""}`;
 
 const MAX_INBOUND_BYTES = 64 * 1024;
+
+/**
+ * A conversation view's window wide enough for the whole transcript: the web client rebuilds the transcript and the
+ * system prompt from `entries`, so it needs them all rather than the newest 50.
+ */
+const WHOLE_TRANSCRIPT = { min: 1_000_000 };
 
 type Env = { Variables: { user: User; workspace: Workspace } };
 
@@ -210,18 +218,18 @@ export function createApp(options: {
 
   app.get("/agents", async (c) => {
     const { harness } = c.var.workspace;
-    const graph = await harness.taskGraph(BACKGROUND_CONTEXT);
+    const graph = await harness.watchTaskGraph(BACKGROUND_CONTEXT);
     try {
       return c.json(await c.var.workspace.agents(graph.value, BACKGROUND_CONTEXT));
     } finally {
-      graph.dispose();
+      await graph.stop();
     }
   });
 
   // Streams the agent list whenever a run starts or finishes, or the roster changes.
   app.get("/agents/watch", async (c) => {
     const workspace = c.var.workspace;
-    const graph = await workspace.harness.taskGraph(BACKGROUND_CONTEXT);
+    const graph = await workspace.harness.watchTaskGraph(BACKGROUND_CONTEXT);
     const roster = await workspace.harness.watchDoc(Roster, BACKGROUND_CONTEXT);
     return streamSSE(c, async (stream) => {
       let latest: TaskGraph = graph.value;
@@ -248,8 +256,9 @@ export function createApp(options: {
           });
       };
       refresh();
-      const unsubscribe = graph.subscribe((value) => {
-        latest = value;
+      graph.start(async (call) => {
+        if (call.kind !== "value") return;
+        latest = call.value;
         dirty = true;
         refresh();
       });
@@ -258,13 +267,12 @@ export function createApp(options: {
         refresh();
       });
       await new Promise<void>((resolve) => stream.onAbort(resolve));
-      unsubscribe();
-      graph.dispose();
+      await graph.stop();
       await roster?.stop();
     });
   });
 
-  // `{ name, description, instructions?, model?, thinkingLevel? }`: adds a specialist, as the Chief of Staff's
+  // `{ name, description, instructions?, icon?, model?, thinkingLevel? }`: adds a specialist, as the Chief of Staff's
   // create_agent does.
   app.post("/agents", async (c) => {
     const body = await c.req
@@ -274,6 +282,10 @@ export function createApp(options: {
     const description = optionalString(body.description) ?? "";
     const instructions = optionalString(body.instructions);
     if (name === undefined) return c.json({ error: "Expected `name`" }, 400);
+    if (body.icon !== undefined && body.icon !== null && !isAgentIcon(body.icon)) {
+      return c.json({ error: "Unknown `icon`" }, 400);
+    }
+    const icon = body.icon ?? undefined;
     const { harness, team, models, defaultModel, selectable } = c.var.workspace;
     const choice =
       body.model !== undefined || body.thinkingLevel !== undefined
@@ -288,6 +300,7 @@ export function createApp(options: {
             name,
             description,
             ...(instructions === undefined ? {} : { instructions }),
+            ...(icon === undefined ? {} : { icon }),
             ...(choice === undefined ? {} : { choice }),
           }),
         context,
@@ -299,8 +312,8 @@ export function createApp(options: {
     }
   });
 
-  // `{ name?, description?, instructions?, model?, thinkingLevel?, reason? }`; omitted fields stay. Any agent can be
-  // renamed, the Chief of Staff included.
+  // `{ name?, description?, instructions?, icon?, model?, thinkingLevel?, reason? }`; omitted fields stay, and a
+  // null `icon` goes back to the role's default. Any agent can be renamed, the Chief of Staff included.
   app.patch("/agents/:id", async (c) => {
     const id = parseId(c.req.param("id"));
     const context = withAbortSignal(c.req.raw.signal, BACKGROUND_CONTEXT);
@@ -328,6 +341,10 @@ export function createApp(options: {
     const description = optionalString(body.description);
     const instructions = optionalString(body.instructions);
     const reason = optionalString(body.reason);
+    if (body.icon !== undefined && body.icon !== null && !isAgentIcon(body.icon)) {
+      return c.json({ error: "Unknown `icon`" }, 400);
+    }
+    const icon = body.icon;
     try {
       const agent = await workspace.harness.commit(
         (tx) =>
@@ -338,6 +355,7 @@ export function createApp(options: {
               ...(name === undefined ? {} : { name }),
               ...(description === undefined ? {} : { description }),
               ...(instructions === undefined ? {} : { instructions }),
+              ...(icon === undefined ? {} : { icon }),
               ...(choice === undefined ? {} : { choice }),
             },
             { by: "person", ...(reason === undefined ? {} : { reason }) },
@@ -419,14 +437,15 @@ export function createApp(options: {
     const conversation = (await workspace.harness.conversation(id, BACKGROUND_CONTEXT))!;
 
     return streamSSE(c, async (stream) => {
-      const view = await conversation.viewState(BACKGROUND_CONTEXT);
-      // Delivers the current view first, then one value per commit that touches it.
-      const unsubscribe = view.subscribe((value) =>
-        stream.writeSSE({ event: "view", data: JSON.stringify(value) }),
-      );
+      const view = await conversation.watch(BACKGROUND_CONTEXT, WHOLE_TRANSCRIPT);
+      // Delivers the current view first, then the newest one after each batch of commits that touch it.
+      await stream.writeSSE({ event: "view", data: JSON.stringify(view.value) });
+      view.start(async (call) => {
+        if (call.kind !== "value") return;
+        await stream.writeSSE({ event: "view", data: JSON.stringify(call.value) });
+      });
       await new Promise<void>((resolve) => stream.onAbort(resolve));
-      unsubscribe();
-      view.dispose();
+      await view.stop();
     });
   });
 
@@ -618,6 +637,360 @@ export function createApp(options: {
     ),
   );
 
+  // Memory: the team's facts and pages. Agents change it with the memory tools; the person here.
+  const PERSON = { by: "person", trigger: "person" } as const;
+  const body = (c: HonoContext<Env>) =>
+    c.req.json<Record<string, unknown>>().catch((): Record<string, unknown> => ({}));
+  const memoryRoute =
+    (handler: (workspace: Workspace, c: HonoContext<Env>) => Promise<Response>) =>
+    async (c: HonoContext<Env>) => {
+      try {
+        return await handler(c.var.workspace, c);
+      } catch (error) {
+        if (error instanceof MemoryError) return c.json({ error: error.message }, 400);
+        throw error;
+      }
+    };
+  const pageFields = (body: Record<string, unknown>): PageChanges => {
+    const fields: PageChanges = {};
+    for (const key of ["path", "title", "summary", "body"] as const) {
+      const value = optionalString(body[key]);
+      if (value !== undefined) fields[key] = value;
+    }
+    if (typeof body.revision === "number") fields.revision = body.revision;
+    return fields;
+  };
+  /** The page with this ID, with its index entry and the pages linking to it. */
+  const fullPage = async (workspace: Workspace, id: string) => {
+    const info = (await memory.index(workspace.harness, BACKGROUND_CONTEXT)).find(
+      (page) => page.id === id,
+    );
+    const page = await memory.page(workspace.harness, id, BACKGROUND_CONTEXT);
+    if (info === undefined || page === undefined) return undefined;
+    const backlinks = await memory.backlinks(workspace.harness, page.path, BACKGROUND_CONTEXT);
+    return {
+      ...page,
+      ...info,
+      backlinks: backlinks.map(({ id, path, title }) => ({ id, path, title })),
+    };
+  };
+  const pageResponse = async (workspace: Workspace, c: HonoContext<Env>, id: string) => {
+    const page = await fullPage(workspace, id);
+    return page === undefined ? c.json({ error: "Page not found" }, 404) : c.json(page);
+  };
+
+  // `{ facts, pages, trash }`: pages without their content, by path.
+  app.get(
+    "/memory",
+    memoryRoute(async (workspace, c) => {
+      const doc = await workspace.harness.snapshot(Memory, BACKGROUND_CONTEXT);
+      const pages = [...(doc?.pages ?? [])].sort((a, b) => a.path.localeCompare(b.path));
+      return c.json({
+        facts: doc?.facts ?? [],
+        pages: pages.filter((page) => page.deletedAt === undefined),
+        trash: pages.filter((page) => page.deletedAt !== undefined),
+      });
+    }),
+  );
+
+  // `{ text, agentId? }`: a team fact, or one agent's own.
+  app.post(
+    "/memory/facts",
+    memoryRoute(async (workspace, c) => {
+      const fields = await body(c);
+      const text = optionalString(fields.text);
+      if (text === undefined) return c.json({ error: "Expected `text`" }, 400);
+      let owner: FactOwner = "team";
+      if (fields.agentId !== undefined && fields.agentId !== null) {
+        const raw = fields.agentId;
+        const id = parseId(typeof raw === "number" ? String(raw) : (optionalString(raw) ?? ""));
+        if (id === undefined || (await workspace.agent(id, BACKGROUND_CONTEXT)) === undefined) {
+          return c.json({ error: "Agent not found" }, 404);
+        }
+        owner = id;
+      }
+      const fact = await workspace.harness.commit(
+        (tx) => memory.addFact(tx, { text, owner }, PERSON),
+        BACKGROUND_CONTEXT,
+      );
+      return c.json(fact, 201);
+    }),
+  );
+
+  app.patch(
+    "/memory/facts/:id",
+    memoryRoute(async (workspace, c) => {
+      const text = optionalString((await body(c)).text);
+      if (text === undefined) return c.json({ error: "Expected `text`" }, 400);
+      const fact = await workspace.harness.commit(
+        (tx) => memory.updateFact(tx, c.req.param("id") ?? "", text, PERSON),
+        BACKGROUND_CONTEXT,
+      );
+      return c.json(fact);
+    }),
+  );
+
+  app.delete(
+    "/memory/facts/:id",
+    memoryRoute(async (workspace, c) => {
+      const removed = await workspace.harness.commit(
+        (tx) => memory.removeFact(tx, c.req.param("id") ?? ""),
+        BACKGROUND_CONTEXT,
+      );
+      return removed === undefined
+        ? c.json({ error: "Fact not found" }, 404)
+        : c.json({ ok: true });
+    }),
+  );
+
+  // `{ path, title, summary, body }`.
+  app.post(
+    "/memory/pages",
+    memoryRoute(async (workspace, c) => {
+      const { path, title, summary, body: content = "" } = pageFields(await body(c));
+      if (path === undefined || title === undefined || summary === undefined) {
+        return c.json({ error: "Expected `path`, `title`, and `summary`" }, 400);
+      }
+      const page = await workspace.harness.commit(
+        (tx) => memory.createPage(tx, { path, title, summary, body: content }, PERSON),
+        BACKGROUND_CONTEXT,
+      );
+      c.status(201);
+      return pageResponse(workspace, c, page.id);
+    }),
+  );
+
+  // The page with its content, history, earlier versions, and the pages linking to it.
+  app.get(
+    "/memory/pages/:id",
+    memoryRoute((workspace, c) => pageResponse(workspace, c, c.req.param("id") ?? "")),
+  );
+
+  // `{ path?, title?, summary?, body?, revision?, reason? }`; with `revision`, a page changed since is refused.
+  app.patch(
+    "/memory/pages/:id",
+    memoryRoute(async (workspace, c) => {
+      const id = c.req.param("id") ?? "";
+      const fields = await body(c);
+      const reason = optionalString(fields.reason);
+      await workspace.harness.commit(
+        (tx) =>
+          memory.updatePage(tx, id, pageFields(fields), {
+            ...PERSON,
+            ...(reason === undefined ? {} : { reason }),
+          }),
+        BACKGROUND_CONTEXT,
+      );
+      return pageResponse(workspace, c, id);
+    }),
+  );
+
+  // Puts the page back as it was at `{ revision }`, as a new revision.
+  app.post(
+    "/memory/pages/:id/revert",
+    memoryRoute(async (workspace, c) => {
+      const id = c.req.param("id") ?? "";
+      const revision = (await body(c)).revision;
+      if (typeof revision !== "number") return c.json({ error: "Expected `revision`" }, 400);
+      await workspace.harness.commit(
+        (tx) => memory.revertPage(tx, id, revision, PERSON),
+        BACKGROUND_CONTEXT,
+      );
+      return pageResponse(workspace, c, id);
+    }),
+  );
+
+  // Moves a page to the trash; `?purge=1` removes it for good.
+  app.delete(
+    "/memory/pages/:id",
+    memoryRoute(async (workspace, c) => {
+      const id = c.req.param("id") ?? "";
+      await workspace.harness.commit(
+        (tx) =>
+          c.req.query("purge") === undefined
+            ? memory.trashPage(tx, id, PERSON).then(() => {})
+            : memory.purgePage(tx, id),
+        BACKGROUND_CONTEXT,
+      );
+      return c.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    "/memory/pages/:id/restore",
+    memoryRoute(async (workspace, c) => {
+      const id = c.req.param("id") ?? "";
+      await workspace.harness.commit(
+        (tx) => memory.restorePage(tx, id, PERSON),
+        BACKGROUND_CONTEXT,
+      );
+      return pageResponse(workspace, c, id);
+    }),
+  );
+
+  // Tasks: work with an owner agent, a status, and an end. Every change delivers the notices it queued.
+  const taskRoute =
+    (handler: (workspace: Workspace, c: HonoContext<Env>) => Promise<Response>) =>
+    async (c: HonoContext<Env>) => {
+      try {
+        const response = await handler(c.var.workspace, c);
+        void c.var.workspace.tasks.deliver();
+        return response;
+      } catch (error) {
+        if (error instanceof TaskError || error instanceof MemoryError) {
+          return c.json({ error: error.message }, 400);
+        }
+        throw error;
+      }
+    };
+  const PERSON_TASK = { by: "person" } as const;
+  /** An agent ID from a request body, if it is on the team. */
+  const teamAgent = async (workspace: Workspace, raw: unknown) => {
+    const id = parseId(typeof raw === "number" ? String(raw) : (optionalString(raw) ?? ""));
+    return id !== undefined && (await workspace.agent(id, BACKGROUND_CONTEXT)) !== undefined
+      ? id
+      : undefined;
+  };
+  const strings = (value: unknown) =>
+    Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string")
+      : undefined;
+  const fullTask = async (workspace: Workspace, c: HonoContext<Env>, id: string) => {
+    const task = await workspace.tasks.get(workspace.harness, id, BACKGROUND_CONTEXT);
+    return task === undefined ? c.json({ error: "Task not found" }, 404) : c.json(task);
+  };
+
+  app.get(
+    "/tasks",
+    taskRoute(async (workspace, c) =>
+      c.json({ tasks: await workspace.tasks.list(workspace.harness, BACKGROUND_CONTEXT) }),
+    ),
+  );
+
+  // `{ title, brief, ownerId, dependsOn?, parent?, pages?, review? }`.
+  app.post(
+    "/tasks",
+    taskRoute(async (workspace, c) => {
+      const fields = await body(c);
+      const title = optionalString(fields.title);
+      const brief = optionalString(fields.brief);
+      const owner = await teamAgent(workspace, fields.ownerId);
+      if (title === undefined || brief === undefined) {
+        return c.json({ error: "Expected `title`, `brief`, and `ownerId`" }, 400);
+      }
+      if (owner === undefined) return c.json({ error: "Agent not found" }, 404);
+      const dependsOn = strings(fields.dependsOn);
+      const pages = strings(fields.pages);
+      const parent = optionalString(fields.parent);
+      const created = await workspace.harness.commit(
+        (tx) =>
+          workspace.tasks.create(
+            tx,
+            {
+              title,
+              brief,
+              owner,
+              ...(dependsOn === undefined ? {} : { dependsOn }),
+              ...(pages === undefined ? {} : { pages }),
+              ...(parent === undefined ? {} : { parent }),
+              ...(typeof fields.review === "boolean" ? { review: fields.review } : {}),
+            },
+            PERSON_TASK,
+          ),
+        BACKGROUND_CONTEXT,
+      );
+      c.status(201);
+      return fullTask(workspace, c, created.id);
+    }),
+  );
+
+  // The task with its brief, comments, history, and artifacts.
+  app.get(
+    "/tasks/:id",
+    taskRoute((workspace, c) => fullTask(workspace, c, c.req.param("id") ?? "")),
+  );
+
+  // `{ status?, ownerId?, note? }`: accept, send back, reopen, cancel, or reassign.
+  app.patch(
+    "/tasks/:id",
+    taskRoute(async (workspace, c) => {
+      const id = c.req.param("id") ?? "";
+      const fields = await body(c);
+      const status = optionalString(fields.status);
+      if (status !== undefined && !(STATUSES as readonly string[]).includes(status)) {
+        return c.json({ error: `Expected a status: ${STATUSES.join(", ")}` }, 400);
+      }
+      let owner: ConversationId | undefined;
+      if (fields.ownerId !== undefined) {
+        owner = await teamAgent(workspace, fields.ownerId);
+        if (owner === undefined) return c.json({ error: "Agent not found" }, 404);
+      }
+      const note = optionalString(fields.note);
+      await workspace.harness.commit(
+        (tx) =>
+          workspace.tasks.update(
+            tx,
+            id,
+            {
+              ...(status === undefined ? {} : { status: status as TaskStatus }),
+              ...(owner === undefined ? {} : { owner }),
+              ...(note === undefined ? {} : { note }),
+            },
+            PERSON_TASK,
+          ),
+        BACKGROUND_CONTEXT,
+      );
+      return fullTask(workspace, c, id);
+    }),
+  );
+
+  // `{ text }`; the task's owner hears about it.
+  app.post(
+    "/tasks/:id/comments",
+    taskRoute(async (workspace, c) => {
+      const id = c.req.param("id") ?? "";
+      const text = optionalString((await body(c)).text);
+      if (text === undefined) return c.json({ error: "Expected `text`" }, 400);
+      await workspace.harness.commit(
+        (tx) => workspace.tasks.comment(tx, id, text, PERSON_TASK),
+        BACKGROUND_CONTEXT,
+      );
+      return fullTask(workspace, c, id);
+    }),
+  );
+
+  // `{ path, title, summary, revision? }`: keeps the artifact in memory as a page.
+  app.post(
+    "/tasks/:id/artifacts/:name/promote",
+    taskRoute(async (workspace, c) => {
+      const id = c.req.param("id") ?? "";
+      const fields = await body(c);
+      const path = optionalString(fields.path);
+      const title = optionalString(fields.title);
+      const summary = optionalString(fields.summary);
+      if (path === undefined || title === undefined || summary === undefined) {
+        return c.json({ error: "Expected `path`, `title`, and `summary`" }, 400);
+      }
+      await workspace.harness.commit(
+        (tx) =>
+          workspace.tasks.promote(
+            tx,
+            id,
+            c.req.param("name") ?? "",
+            {
+              path,
+              title,
+              summary,
+              ...(typeof fields.revision === "number" ? { revision: fields.revision } : {}),
+            },
+            PERSON,
+          ),
+        BACKGROUND_CONTEXT,
+      );
+      return fullTask(workspace, c, id);
+    }),
+  );
+
   // Connectors: MCP servers, HTTP APIs, and inbound messages, which the person adds and grants to agents.
   const connectorsOf = (c: HonoContext<Env>): Connectors | undefined => c.var.workspace.connectors;
   const connectorRoute =
@@ -632,8 +1005,6 @@ export function createApp(options: {
         throw error;
       }
     };
-  const body = (c: HonoContext<Env>) =>
-    c.req.json<Record<string, unknown>>().catch((): Record<string, unknown> => ({}));
 
   app.get(
     "/connectors",

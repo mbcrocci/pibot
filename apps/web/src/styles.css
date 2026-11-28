@@ -1,9 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
+@import "./utilities.css";
 @import "@fontsource-variable/geist-mono";
-
-@source "../node_modules/streamdown/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -40,6 +38,10 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  /* Motion: a strong ease-out for things entering and leaving, and an iOS-like curve for sheets. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 /* Source: https://manager.shadcndesign.com/s/GaESIZEP8JOrHJNE9W2aKw/overview
@@ -97,13 +99,15 @@
   --primary-foreground: oklch(0.2009 0.0258 68.208);
   --secondary: oklch(0.3407 0 0);
   --secondary-foreground: oklch(0.9249 0 0);
-  --muted: oklch(0.2572 0.0015 17.254);
-  --muted-foreground: oklch(0.7155 0 0);
+  /* Muted surfaces must sit above the background, or user bubbles and inline code vanish. */
+  --muted: oklch(0.32 0 0);
+  --muted-foreground: oklch(0.74 0 0);
   --accent: oklch(0.3867 0 0);
   --accent-foreground: oklch(0.9702 0 0);
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(0.2002 0 0);
-  --input: oklch(0.1684 0 0);
+  /* Translucent white lines lift on any surface; dark lines read as grooves and disappear. */
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.6877 0.1117 70.854);
   --chart-1: oklch(0.88 0.13 92);
   --chart-2: oklch(0.81 0.145 82);
@@ -116,7 +120,7 @@
   --sidebar-primary-foreground: oklch(0.9702 0 0);
   --sidebar-accent: oklch(0.3407 0 0);
   --sidebar-accent-foreground: oklch(0.9249 0 0);
-  --sidebar-border: oklch(0.2002 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.6334 0 0);
 }
 
@@ -131,4 +135,29 @@
   body {
     @apply bg-background font-sans text-foreground antialiased;
   }
+  /* The kit's popups are popovers and dialogs in the top layer, drawn by their own parts: drop the browser's box. */
+  :where([popover], dialog) {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    overflow: visible;
+  }
+}
+
+/* Reduced motion keeps the fades and drops the slides and scales. */
+@media (prefers-reduced-motion: reduce) {
+  [data-starting-style],
+  [data-ending-style] {
+    translate: none !important;
+    scale: none !important;
+  }
+}
+
+@utility scrollbar-thin {
+  scrollbar-width: thin;
+}
+
+@utility scrollbar-gutter-stable {
+  scrollbar-gutter: stable;
 }

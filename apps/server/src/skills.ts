@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { inflateRawSync } from "node:zlib";
-import { Type } from "@earendil-works/pi-ai";
 import {
   type ConversationId,
   defineExtension,
@@ -10,6 +9,7 @@ import {
   section,
   type ToolExecutionResult,
 } from "@earendil-works/pi-durable";
+import { str, opt, obj } from "@earendil-works/pi-schema";
 
 /**
  * Whose skill it is: the person's, which every one of their agents can use, or one agent's own. An agent's skill
@@ -367,10 +367,10 @@ export function skillsExtension(store: SkillStore) {
         name: "read_skill",
         description:
           "Read a skill listed in the skills section, or, with file, one of the files in the skill's folder.",
-        parameters: Type.Object({
-          name: Type.String({ minLength: 1, description: "The skill's name" }),
-          file: Type.Optional(
-            Type.String({
+        parameters: obj({
+          name: str({ minLength: 1, description: "The skill's name" }),
+          file: opt(
+            str({
               description: "A path inside the skill's folder, such as objectives/leads.md",
             }),
           ),

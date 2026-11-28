@@ -1,5 +1,5 @@
-import type { Context } from "@earendil-works/chord";
-import { type Models, Type } from "@earendil-works/pi-ai";
+import type { Context } from "@earendil-works/chord/context";
+import type { Models } from "@earendil-works/pi-ai";
 import {
   AgentDoc,
   configure,
@@ -19,9 +19,54 @@ import {
   type ToolExecutionResult,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { str, opt, obj, bool, oneOf } from "@earendil-works/pi-schema";
 import { type ModelChoice, thinkingLevels, validateChoice } from "./models.ts";
 
 export type AgentRole = "chief" | "specialist";
+
+/**
+ * The icons an agent can show beside its name, so the person tells agents apart at a glance. Lucide names; the web
+ * client maps each to its glyph, so keep the two lists in step.
+ */
+export const AGENT_ICONS = [
+  "bot",
+  "briefcase",
+  "search",
+  "microscope",
+  "pen-line",
+  "newspaper",
+  "code",
+  "wrench",
+  "chart-line",
+  "wallet",
+  "scale",
+  "calendar",
+  "mail",
+  "megaphone",
+  "users",
+  "book-open",
+  "graduation-cap",
+  "languages",
+  "brain",
+  "lightbulb",
+  "sparkles",
+  "palette",
+  "camera",
+  "music",
+  "globe",
+  "plane",
+  "house",
+  "shopping-cart",
+  "utensils",
+  "heart-pulse",
+  "dumbbell",
+  "shield",
+] as const;
+
+export type AgentIcon = (typeof AGENT_ICONS)[number];
+
+export const isAgentIcon = (value: unknown): value is AgentIcon =>
+  typeof value === "string" && (AGENT_ICONS as readonly string[]).includes(value);
 
 /** One agent on the person's team: a long-lived conversation with its own name, purpose, and instructions. */
 export type AgentProfile = {
@@ -30,6 +75,8 @@ export type AgentProfile = {
   /** One line: what the agent is for. Teammates see it to decide whom to ask. */
   description: string;
   role: AgentRole;
+  /** Shown beside its name; absent for the role's default, a briefcase for the Chief of Staff and a bot otherwise. */
+  icon?: AgentIcon;
   /** The task that created it, so a tool rerun after a crash finds the agent instead of failing on its name. */
   createdBy?: string;
   /** Counts configuration changes, starting at 1 on creation. Absent on agents created before revisions. */
@@ -63,6 +110,8 @@ export const Roster = defineDoc<{ agents: AgentProfile[] }>({
   version: 1,
   scope: "session",
   initial: () => ({ agents: [] }),
+  // Small and changed now and then: a full base every 50 changes keeps replay short.
+  checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= 50,
 });
 
 /** Entry kind of a message one agent sent another; the model sees it as a user message. */
@@ -83,6 +132,13 @@ export type AgentMessageData = {
  */
 export const ROUTINE_MESSAGE = "pibot.routine-message";
 
+/**
+ * Entry kind of a task notice reaching an agent: a task assigned to it, or news about a task it works on or handed
+ * out. The model sees it as a user message. Like a routine's prompt, it starts a new chain of agent messages: tasks
+ * bound their own notices.
+ */
+export const TASK_MESSAGE = "pibot.task-message";
+
 export const CHIEF_NAME = "Chief of Staff";
 
 /** A chain of agent messages stops here, so agents cannot keep each other busy without the person. */
@@ -91,8 +147,9 @@ export const MAX_MESSAGE_DEPTH = 4;
 export const CHIEF_INSTRUCTIONS = `You are the person's Chief of Staff: their main point of contact and the coordinator of their team of agents.
 
 - Understand what the person wants, then decide who should do it. Answer simple things yourself.
-- Delegate work that fits a teammate with message_agent. Give them a self-contained brief: the goal, the context
-  they need, and what to hand back. Use wait when you need the answer to continue.
+- Ask a teammate for something quick with message_agent. Use wait when you need the answer to continue.
+- Hand out larger work, or work several agents share, as tasks. Give each a self-contained brief: the goal, the
+  context they need, and what to hand back. Talk with the owners through message_agent, not through the task.
 - When the person needs a lasting capability no teammate covers, propose a new specialist (name, purpose, how it
   should work) and create it with create_agent once they agree, or right away if they asked for it.
 - Keep specialists focused. Prefer improving one with update_agent over creating near-duplicates.
@@ -141,6 +198,7 @@ export type NewAgent = {
   description: string;
   instructions?: string;
   role?: AgentRole;
+  icon?: AgentIcon;
   /** A model and thinking level other than the default, already validated. */
   choice?: ModelChoice;
   createdBy?: string;
@@ -153,6 +211,8 @@ export type AgentChanges = {
   name?: string;
   description?: string;
   instructions?: string;
+  /** `null` goes back to the role's default icon. */
+  icon?: AgentIcon | null;
   /** Already validated. */
   choice?: ModelChoice;
 };
@@ -269,6 +329,7 @@ export function createTeam(options: {
       name,
       description: agent.description.replace(/\s+/g, " ").trim(),
       role,
+      ...(agent.icon === undefined ? {} : { icon: agent.icon }),
       ...(agent.createdBy === undefined ? {} : { createdBy: agent.createdBy }),
     };
     record(profile, ["created"], {
@@ -306,6 +367,11 @@ export function createTeam(options: {
       const description = changes.description.replace(/\s+/g, " ").trim();
       if (description !== agent.description) fields.push("description");
       agent.description = description;
+    }
+    if (changes.icon !== undefined && changes.icon !== (agent.icon ?? null)) {
+      fields.push("icon");
+      if (changes.icon === null) delete agent.icon;
+      else agent.icon = changes.icon;
     }
     if (changes.instructions !== undefined) {
       fields.push("instructions");
@@ -383,7 +449,8 @@ export function createTeam(options: {
     );
     for (const entry of page.items) {
       if (entry.kind === AGENT_MESSAGE) return (entry.data as AgentMessageData).depth;
-      if (entry.kind === "pi.user" || entry.kind === ROUTINE_MESSAGE) return 0;
+      if (entry.kind === "pi.user" || entry.kind === ROUTINE_MESSAGE || entry.kind === TASK_MESSAGE)
+        return 0;
     }
     return 0;
   }
@@ -441,7 +508,7 @@ export function createTeam(options: {
     return text(`${target.name} answered:\n\n${reply || "(no text)"}`);
   }
 
-  const agentName = Type.String({
+  const agentName = str({
     minLength: 1,
     description: "The agent's name, as list_agents shows it",
   });
@@ -465,7 +532,8 @@ export function createTeam(options: {
       section(
         "teamwork",
         () =>
-          "Ask a teammate with message_agent when a task fits their purpose better than yours. Use `wait` to get " +
+          "message_agent is how agents talk to each other, including about tasks. Ask a teammate when something " +
+          "fits their purpose better than yours. Use `wait` to get " +
           "their answer back; without it the message is queued and their answer stays in their conversation.\n\n" +
           'A message from a teammate arrives as a user message starting with "Message from <name>". Answer it in ' +
           "your reply; that answer is what the sender gets back. Message the sender back only when it asked you to " +
@@ -485,7 +553,7 @@ export function createTeam(options: {
         name: "list_agents",
         description:
           "List the agents on the person's team with their purpose and whether they are working.",
-        parameters: Type.Object({}),
+        parameters: obj({}),
         replay: "safe",
         execute: async (_args, api, context) => {
           const [roster, busy] = await Promise.all([agents(api, context), working(context)]);
@@ -508,11 +576,11 @@ export function createTeam(options: {
         name: "message_agent",
         description:
           "Send a message to a teammate, optionally waiting for its answer. Include all the context it needs.",
-        parameters: Type.Object({
+        parameters: obj({
           agent: agentName,
-          message: Type.String({ minLength: 1, description: "The message, from you" }),
-          wait: Type.Optional(
-            Type.Boolean({
+          message: str({ minLength: 1, description: "The message, from you" }),
+          wait: opt(
+            bool({
               description:
                 "Wait for the answer and return it. Only works while that agent is idle; without it the message " +
                 "is queued and the answer stays in that agent's conversation.",
@@ -556,28 +624,40 @@ export function createTeam(options: {
       .join("\n");
   }
 
+  const iconParameter = opt(
+    oneOf(AGENT_ICONS, {
+      description:
+        "An icon that hints at the agent's purpose, so the person can spot it at a glance",
+    }),
+  );
+
   const modelParameters = {
-    model: Type.Optional(
-      Type.String({ description: "A model ID from the staff section; omit to keep the default" }),
-    ),
-    thinkingLevel: Type.Optional(
-      Type.String({ description: "A thinking level that model supports, such as medium" }),
+    model: opt(str({ description: "A model ID from the staff section; omit to keep the default" })),
+    thinkingLevel: opt(
+      str({ description: "A thinking level that model supports, such as medium" }),
     ),
   };
 
   const staff = defineExtension({
     name: "staff",
     sections: [
-      section(
-        "staff",
-        () =>
+      section("staff", async (input, context) => {
+        const used = (await agents(input.read, context))
+          .map(
+            (agent) =>
+              `${agent.name}: ${agent.icon ?? (agent.role === "chief" ? "briefcase" : "bot")}`,
+          )
+          .join(", ");
+        return (
           "As Chief of Staff you shape the team. create_agent adds a specialist with a clear name, a one-line " +
-          "purpose, and instructions written as a brief to that agent: its role, how it works, what it hands back, " +
-          "and what it must not do. update_agent refines an existing one and records why. Tell the person whenever " +
-          "the team changes.\n\n" +
+          "purpose, an icon that hints at that purpose and differs from its teammates', and instructions written " +
+          "as a brief to that agent: its role, how it works, what it hands back, and what it must not do. " +
+          "update_agent refines an existing one and records why. Tell the person whenever the team changes.\n\n" +
+          `Icons in use: ${used}.\n\n` +
           "Agents start on the default model. Pick another only when the work calls for it: a stronger model or " +
-          `more thinking for hard reasoning, a lighter one for quick, simple work. Models:\n${modelGuide()}`,
-      ),
+          `more thinking for hard reasoning, a lighter one for quick, simple work. Models:\n${modelGuide()}`
+        );
+      }),
       section("connectors", async (input, context) => {
         const summary = connectors(await agents(input.read, context));
         return summary === undefined
@@ -591,25 +671,26 @@ export function createTeam(options: {
       defineTool({
         name: "create_agent",
         description: "Add a specialist agent to the person's team. Returns its name once created.",
-        parameters: Type.Object({
-          name: Type.String({
+        parameters: obj({
+          name: str({
             minLength: 1,
             maxLength: NAME_LENGTH,
             description: "Short, distinct, e.g. Researcher",
           }),
-          description: Type.String({
+          description: str({
             minLength: 1,
             description: "One line: what the agent is for",
           }),
-          instructions: Type.String({
+          instructions: str({
             minLength: 1,
             description: "The agent's brief, in the second person",
           }),
+          icon: iconParameter,
           ...modelParameters,
         }),
         replay: "safe",
         execute: async (
-          { name, description, instructions, model, thinkingLevel },
+          { name, description, instructions, icon, model, thinkingLevel },
           api,
           context,
         ) => {
@@ -621,6 +702,7 @@ export function createTeam(options: {
                   name,
                   description,
                   instructions,
+                  ...(icon === undefined ? {} : { icon }),
                   ...(choice === undefined ? {} : { choice }),
                   createdBy: String(api.taskId),
                   by: api.conversationId,
@@ -638,27 +720,24 @@ export function createTeam(options: {
       defineTool({
         name: "update_agent",
         description:
-          "Change a specialist's name, purpose, instructions, or model. Omitted fields stay as they are.",
-        parameters: Type.Object({
+          "Change a specialist's name, purpose, instructions, icon, or model. Omitted fields stay as they are.",
+        parameters: obj({
           agent: agentName,
-          reason: Type.String({
+          reason: str({
             minLength: 1,
             description: "Why, in one line; kept in the agent's history for the person",
           }),
-          name: Type.Optional(
-            Type.String({ minLength: 1, maxLength: NAME_LENGTH, description: "New name" }),
+          name: opt(str({ minLength: 1, maxLength: NAME_LENGTH, description: "New name" })),
+          description: opt(str({ minLength: 1, description: "New one-line purpose" })),
+          instructions: opt(
+            str({ minLength: 1, description: "New brief; replaces the old one entirely" }),
           ),
-          description: Type.Optional(
-            Type.String({ minLength: 1, description: "New one-line purpose" }),
-          ),
-          instructions: Type.Optional(
-            Type.String({ minLength: 1, description: "New brief; replaces the old one entirely" }),
-          ),
+          icon: iconParameter,
           ...modelParameters,
         }),
         replay: "safe",
         execute: async (
-          { agent, reason, name, description, instructions, model, thinkingLevel },
+          { agent, reason, name, description, instructions, icon, model, thinkingLevel },
           api,
           context,
         ) => {
@@ -683,6 +762,7 @@ export function createTeam(options: {
                     ...(name === undefined ? {} : { name }),
                     ...(description === undefined ? {} : { description }),
                     ...(instructions === undefined ? {} : { instructions }),
+                    ...(icon === undefined ? {} : { icon }),
                     ...(choice === undefined ? {} : { choice }),
                   },
                   { by: api.conversationId, reason, task: String(api.taskId) },

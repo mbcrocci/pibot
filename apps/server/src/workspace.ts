@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -23,9 +23,11 @@ import {
   type Preset,
 } from "./connectors.ts";
 import type { AppDatabase } from "./db.ts";
+import { memoryExtension } from "./memory.ts";
 import { choiceFor, SELECTABLE_MODELS } from "./models.ts";
 import { RoutineScheduler, routinesExtension } from "./routines.ts";
 import { SkillStore, skillsExtension } from "./skills.ts";
+import { TaskBoard, tasksExtension } from "./tasks.ts";
 import { type AgentProfile, CHIEF_NAME, createTeam, type Team } from "./team.ts";
 import type { Vault } from "./vault.ts";
 
@@ -56,7 +58,7 @@ const workingIn = (graph: TaskGraph) =>
 
 /**
  * One person's pibot: their own pi-durable storage and Harness, a model catalog on their ChatGPT credential, their
- * team, and their skills. Nothing in it is shared with other people, so agents can only ever see and message their own
+ * team, their skills, and their team's memory. Nothing in it is shared with other people, so agents can only ever see and message their own
  * teammates and use their own person's skills.
  */
 export class Workspace {
@@ -67,6 +69,7 @@ export class Workspace {
   readonly team: Team;
   readonly skills: SkillStore;
   readonly routines: RoutineScheduler;
+  readonly tasks: TaskBoard;
   /** Absent when the workspace was opened without connector support, as in some tests. */
   readonly connectors: Connectors | undefined;
   readonly defaultModel: ModelRef;
@@ -81,6 +84,7 @@ export class Workspace {
     team: Team;
     skills: SkillStore;
     routines: RoutineScheduler;
+    tasks: TaskBoard;
     connectors: Connectors | undefined;
     defaultModel: ModelRef;
     selectable: readonly ModelRef[];
@@ -92,6 +96,7 @@ export class Workspace {
     this.team = fields.team;
     this.skills = fields.skills;
     this.routines = fields.routines;
+    this.tasks = fields.tasks;
     this.connectors = fields.connectors;
     this.defaultModel = fields.defaultModel;
     this.selectable = fields.selectable;
@@ -136,11 +141,14 @@ export class Workspace {
       ...(options.now === undefined ? {} : { now: options.now }),
     });
     const routinesTools = routinesExtension(routines, (read, ctx) => roster(read, ctx));
+    const memoryTools = memoryExtension((read, ctx) => roster(read, ctx));
+    const tasks = new TaskBoard({ agents: (read, ctx) => roster(read, ctx) });
+    const tasksTools = tasksExtension(tasks);
     const team = createTeam({
       storage,
       models,
       selectable,
-      shared: [skillsTools, routinesTools],
+      shared: [skillsTools, routinesTools, memoryTools, tasksTools],
       ...(connectors === undefined
         ? {}
         : {
@@ -154,11 +162,11 @@ export class Workspace {
       defaultChoice: () => choiceFor(models, defaultModel),
       working: async (ctx) => {
         if (harness === undefined) return new Set();
-        const graph = await harness.taskGraph(ctx);
+        const graph = await harness.watchTaskGraph(ctx);
         try {
           return workingIn(graph.value);
         } finally {
-          graph.dispose();
+          await graph.stop();
         }
       },
     });
@@ -167,13 +175,15 @@ export class Workspace {
     roster = team.agents;
     registry.install(skillsTools);
     registry.install(routinesTools);
+    registry.install(memoryTools);
+    registry.install(tasksTools);
     harness = await Harness.open(
       storage,
       {
         models,
         registry,
         // Agents select their extensions explicitly; anything else starts with only the team.
-        settings: { extensions: [team.team, skillsTools, routinesTools] },
+        settings: { extensions: [team.team, skillsTools, routinesTools, memoryTools, tasksTools] },
         ...(options.onReport ? { onReport: options.onReport } : {}),
       },
       context,
@@ -188,6 +198,7 @@ export class Workspace {
     }
     await team.ensureChief(harness, context);
     await routines.start(harness);
+    await tasks.start(harness);
     // MCP servers reconnect in the background; a call made meanwhile reports the server as not connected.
     void connectors?.resume();
     return new Workspace({
@@ -198,6 +209,7 @@ export class Workspace {
       team,
       skills,
       routines,
+      tasks,
       connectors,
       defaultModel,
       selectable,
@@ -232,6 +244,7 @@ export class Workspace {
 
   async close(context: Context = BACKGROUND_CONTEXT) {
     this.routines.close();
+    this.tasks.close();
     await this.connectors?.close();
     await this.harness.close(context);
   }
@@ -266,7 +279,7 @@ export class Workspaces {
       workspace.then(
         (opened) =>
           void opened.harness.closed.then((end) => {
-            if (end.reason === "failed") {
+            if (end.kind === "failed") {
               console.error(`[pibot] workspace ${userId} failed`, end.error);
               this.#open.delete(userId);
             }

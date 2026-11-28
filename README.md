@@ -8,10 +8,10 @@ to the other agents, and creates new specialists as the person needs them.
 
 A [Vite+](https://viteplus.dev) monorepo:
 
-| Package                      | What it is                                                                                         |
-| ---------------------------- | -------------------------------------------------------------------------------------------------- |
-| [`apps/server`](apps/server) | Node + Hono backend: sign-in, the app database, and each person's pi-durable `Harness` (port 8787) |
-| [`apps/web`](apps/web)       | TanStack Start client (port 3000); proxies `/api` to the server in development                     |
+| Package                      | What it is                                                                                                      |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| [`apps/server`](apps/server) | Node + Hono backend: sign-in, the app database, and each person's pi-durable `Harness` (port 8787)              |
+| [`apps/web`](apps/web)       | [`@effect/ui`](https://github.com/Effect-TS/ui) client (port 3000); proxies `/api` to the server in development |
 
 ## Getting started
 
@@ -58,6 +58,19 @@ vp run -r build     # production builds
   `data/users/<id>/agents/<agentId>/skills/<name>/` and win over a shared skill of the same name. Every agent gets the
   `skills` extension: the skills it can use are listed in its prompt, and `read_skill` loads one, or a file in its
   folder. Skills are uploaded as a folder or a zip, replace the skill of the same name, and are read from disk on use.
+- **Memory** ([`memory.ts`](apps/server/src/memory.ts), [ADR 0001](docs/adr/0001-team-memory.md)): what the team
+  learned, in the person's pi-durable database. **Facts** are short statements every prompt carries, for the team or
+  private to one agent (`remember`, `forget`). **Pages** are free-form markdown documents in folders, such as
+  `business/profile` or `avatars/busy-parent`, linked with `[[path]]`; the prompt lists their paths, titles, and
+  summaries, and agents `read_page`, `write_page`, `edit_page`, `move_page`, `delete_page`, and `search_memory`. Any
+  agent can change any memory. Replacing a page needs the revision the agent read, so a teammate's change is never lost;
+  each change records who, why, and what started the run (an outside source's word is marked); a page keeps its last 10
+  versions; and deleted pages go to a trash only the person empties.
+- **Tasks** ([`tasks.ts`](apps/server/src/tasks.ts), [ADR 0002](docs/adr/0002-tasks-apart-from-memory.md)): work with
+  an owner, a status, and a brief. The person or an agent can assign tasks; agents receive durable follow-ups rather
+  than waiting for each other. Tasks can link to memory pages, have subtasks and dependencies, and require review.
+  Drafts stay with the task as artifacts; once a task is done, artifacts can be promoted to memory pages. The Tasks
+  board shows blocked work and tasks awaiting the person's review under **Needs you**.
 - **Connectors** ([`connectors.ts`](apps/server/src/connectors.ts)): outside services the person adds under
   Connectors: an **MCP server** (OAuth sign-in, a secret header, or no auth; the **Meta Ads** preset is Meta's hosted
   Ads MCP), an **HTTP API** under one base URL with secret headers (`<slug>__get`, `<slug>__request`), or **inbound
@@ -78,42 +91,58 @@ vp run -r build     # production builds
 
 ## Backend API
 
-| Method & path                         | Purpose                                                                                       |
-| ------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `GET /api/health`                     | Liveness check                                                                                |
-| `POST /api/auth/login`                | Start Sign in with ChatGPT → `{ url }` to open                                                |
-| `GET /api/auth/login`                 | Poll the sign-in; `signed_in` sets the session cookie                                         |
-| `POST /api/auth/login/redirect`       | Finish sign-in with a pasted redirect `{ url }`                                               |
-| `POST /api/auth/login/cancel`         | Cancel the pending sign-in                                                                    |
-| `POST /api/auth/logout`               | End this browser's session; the person's agents keep working                                  |
-| `GET /api/me`                         | The signed-in person's `email` and `name`                                                     |
-| `GET /api/models`                     | Selectable models, their thinking levels, and the default                                     |
-| `GET /api/agents`                     | The team, the Chief of Staff first, with `working` and `lastEntryId`                          |
-| `GET /api/agents/watch`               | Server-sent events: the team whenever it or a run changes                                     |
-| `POST /api/agents`                    | Add a specialist `{ name, description, instructions?, model?, thinkingLevel? }`               |
-| `PATCH /api/agents/:id`               | Change `{ name, description, instructions, model, thinkingLevel }`, with an optional `reason` |
-| `DELETE /api/agents/:id`              | Take a specialist off the team and stop its work                                              |
-| `POST /api/agents/:id/messages`       | Durably submit `{ content, requestId? }` → `{ submissionId }`                                 |
-| `POST /api/agents/:id/abort`          | Stop the agent's current run                                                                  |
-| `GET /api/agents/:id/view`            | Server-sent events: the agent's conversation view on every commit                             |
-| `GET /api/skills`                     | The person's skills, shared by every agent                                                    |
-| `POST /api/skills`                    | Install a skill: a zip (`application/zip`) or `{ files: { [path]: text } }`                   |
-| `GET /api/skills/:name`               | A skill with the contents of all its files                                                    |
-| `DELETE /api/skills/:name`            | Remove a skill                                                                                |
-| `… /api/agents/:id/skills…`           | The same four routes for one agent's own skills                                               |
-| `GET /api/connectors`                 | The person's connectors (status, grants, header names) and presets                            |
-| `POST /api/connectors`                | Add one: `{ preset }` or `{ kind, name, config, headers? }`                                   |
-| `PATCH /api/connectors/:id`           | Change `{ name, config, headers, grants }`; `grants` maps agent IDs to `read` or `write`      |
-| `DELETE /api/connectors/:id`          | Remove a connector, its tools, and its credentials                                            |
-| `POST /api/connectors/:id/connect`    | Connect an MCP server, or get the `authorizationUrl` to sign in                               |
-| `POST /api/connectors/:id/disconnect` | Disconnect an MCP server and forget its sign-in                                               |
-| `GET /api/connectors/oauth/callback`  | Where MCP sign-ins finish (no session needed)                                                 |
-| `POST /api/inbound/:token`            | Deliver a message to an inbound connector's agent (no session needed)                         |
-| `GET /api/routines`                   | The person's routines with `nextRunAt` and their latest runs                                  |
-| `POST /api/routines`                  | Add one: `{ agentId, name, prompt, schedule, timeZone, enabled? }`                            |
-| `PATCH /api/routines/:id`             | Change `{ name, prompt, schedule, timeZone, enabled }`                                        |
-| `DELETE /api/routines/:id`            | Remove a routine; a run already submitted still gets its answer                               |
-| `POST /api/routines/:id/run`          | Run it now, whatever its schedule                                                             |
+| Method & path                                 | Purpose                                                                                       |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `GET /api/health`                             | Liveness check                                                                                |
+| `POST /api/auth/login`                        | Start Sign in with ChatGPT → `{ url }` to open                                                |
+| `GET /api/auth/login`                         | Poll the sign-in; `signed_in` sets the session cookie                                         |
+| `POST /api/auth/login/redirect`               | Finish sign-in with a pasted redirect `{ url }`                                               |
+| `POST /api/auth/login/cancel`                 | Cancel the pending sign-in                                                                    |
+| `POST /api/auth/logout`                       | End this browser's session; the person's agents keep working                                  |
+| `GET /api/me`                                 | The signed-in person's `email` and `name`                                                     |
+| `GET /api/models`                             | Selectable models, their thinking levels, and the default                                     |
+| `GET /api/agents`                             | The team, the Chief of Staff first, with `working` and `lastEntryId`                          |
+| `GET /api/agents/watch`                       | Server-sent events: the team whenever it or a run changes                                     |
+| `POST /api/agents`                            | Add a specialist `{ name, description, instructions?, model?, thinkingLevel? }`               |
+| `PATCH /api/agents/:id`                       | Change `{ name, description, instructions, model, thinkingLevel }`, with an optional `reason` |
+| `DELETE /api/agents/:id`                      | Take a specialist off the team and stop its work                                              |
+| `POST /api/agents/:id/messages`               | Durably submit `{ content, requestId? }` → `{ submissionId }`                                 |
+| `POST /api/agents/:id/abort`                  | Stop the agent's current run                                                                  |
+| `GET /api/agents/:id/view`                    | Server-sent events: the agent's conversation view on every commit                             |
+| `GET /api/skills`                             | The person's skills, shared by every agent                                                    |
+| `POST /api/skills`                            | Install a skill: a zip (`application/zip`) or `{ files: { [path]: text } }`                   |
+| `GET /api/skills/:name`                       | A skill with the contents of all its files                                                    |
+| `DELETE /api/skills/:name`                    | Remove a skill                                                                                |
+| `… /api/agents/:id/skills…`                   | The same four routes for one agent's own skills                                               |
+| `GET /api/memory`                             | The team's `facts`, its `pages` (without content), and the `trash`                            |
+| `POST /api/memory/facts`                      | Add a fact `{ text, agentId? }`; with `agentId`, it is that agent's own                       |
+| `PATCH /api/memory/facts/:id`                 | Change a fact's `{ text }`                                                                    |
+| `DELETE /api/memory/facts/:id`                | Remove a fact                                                                                 |
+| `POST /api/memory/pages`                      | Add a page `{ path, title, summary, body }`                                                   |
+| `GET /api/memory/pages/:id`                   | A page with its content, changes, earlier versions, and `backlinks`                           |
+| `PATCH /api/memory/pages/:id`                 | Change `{ path, title, summary, body }`; with `revision`, a page changed since is refused     |
+| `POST /api/memory/pages/:id/revert`           | Put a page back as it was at `{ revision }`                                                   |
+| `DELETE /api/memory/pages/:id`                | Move a page to the trash; `?purge=1` removes it for good                                      |
+| `POST /api/memory/pages/:id/restore`          | Restore a page from the trash                                                                 |
+| `GET /api/tasks`                              | Task summaries                                                                                |
+| `POST /api/tasks`                             | Assign `{ title, brief, ownerId, review?, parent?, dependsOn?, pages? }`                      |
+| `GET /api/tasks/:id`                          | A task with its brief, artifacts, comments, and history                                       |
+| `PATCH /api/tasks/:id`                        | Change `{ status?, ownerId?, note? }`                                                         |
+| `POST /api/tasks/:id/comments`                | Add a comment `{ text }`                                                                      |
+| `POST /api/tasks/:id/artifacts/:name/promote` | Keep a finished task's artifact in memory as `{ path, title, summary, revision? }`            |
+| `GET /api/connectors`                         | The person's connectors (status, grants, header names) and presets                            |
+| `POST /api/connectors`                        | Add one: `{ preset }` or `{ kind, name, config, headers? }`                                   |
+| `PATCH /api/connectors/:id`                   | Change `{ name, config, headers, grants }`; `grants` maps agent IDs to `read` or `write`      |
+| `DELETE /api/connectors/:id`                  | Remove a connector, its tools, and its credentials                                            |
+| `POST /api/connectors/:id/connect`            | Connect an MCP server, or get the `authorizationUrl` to sign in                               |
+| `POST /api/connectors/:id/disconnect`         | Disconnect an MCP server and forget its sign-in                                               |
+| `GET /api/connectors/oauth/callback`          | Where MCP sign-ins finish (no session needed)                                                 |
+| `POST /api/inbound/:token`                    | Deliver a message to an inbound connector's agent (no session needed)                         |
+| `GET /api/routines`                           | The person's routines with `nextRunAt` and their latest runs                                  |
+| `POST /api/routines`                          | Add one: `{ agentId, name, prompt, schedule, timeZone, enabled? }`                            |
+| `PATCH /api/routines/:id`                     | Change `{ name, prompt, schedule, timeZone, enabled }`                                        |
+| `DELETE /api/routines/:id`                    | Remove a routine; a run already submitted still gets its answer                               |
+| `POST /api/routines/:id/run`                  | Run it now, whatever its schedule                                                             |
 
 Everything after sign-in needs the session cookie and reads only the signed-in person's workspace.
 
