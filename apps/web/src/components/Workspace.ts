@@ -1,7 +1,8 @@
-import { type AgentSummary, iconOf, Me, ModelChoice, TasksTag } from "#domain/Api";
+import { type AgentSummary, iconOf, Me, ModelChoice, TasksTag, WorkspaceInfo } from "#domain/Api";
 import { ArtifactRef, taskArtifacts } from "#domain/ArtifactRef";
 import type { AgentDoc } from "#domain/Transcript";
 import { emptyTranscript } from "#domain/Transcript";
+import { workspacePath } from "#domain/WorkspaceId";
 import { GetModels } from "#queries/GetModels";
 import { ListRoutines } from "#queries/ListRoutines";
 import { ListSkills } from "#queries/ListSkills";
@@ -21,9 +22,11 @@ import {
   Bot,
   Brain,
   Cable,
+  Check,
   ChevronsUpDown,
   ClipboardList,
   LogOut,
+  Settings,
   PanelLeft,
   Pencil,
   Plus,
@@ -42,7 +45,8 @@ import { RoutinesPanel } from "./RoutinesPanel.ts";
 import { SkillsPanel } from "./SkillsPanel.ts";
 import { SystemPromptPanel } from "./SystemPromptPanel.ts";
 import { TasksPage } from "./TasksPage.ts";
-import { Button, Icon, menuItemClass, menuPopupClass } from "./ui.ts";
+import { WorkspaceDialog } from "./WorkspaceDialog.ts";
+import { Button, Icon, menuItemClass, menuLabelClass, menuPopupClass } from "./ui.ts";
 
 const CHIEF_SUGGESTIONS = [
   "What can you and your team do for me?",
@@ -60,6 +64,8 @@ const Panel = Schema.Literals([
   "prompt",
   "connectors",
   "artifact",
+  "new-workspace",
+  "workspace-settings",
 ]);
 type Panel = typeof Panel.Type;
 
@@ -78,6 +84,10 @@ const WorkspaceMessage = UiSchema.TaggedEnum({
   ToggledLevelMenu: { open: Schema.Boolean },
   ToggledAccountMenu: { open: Schema.Boolean },
   PickedAccountAction: { value: Schema.String },
+  ToggledWorkspaceMenu: { open: Schema.Boolean },
+  PickedWorkspaceMenuItem: { value: Schema.String },
+  SavedWorkspaceDialog: { workspace: WorkspaceInfo, created: Schema.Boolean },
+  RemovedWorkspaceDialog: { id: Schema.String },
   ClickedPanel: { panel: Panel },
   RequestedClosePanel: {},
   SettledPanel: {},
@@ -101,6 +111,37 @@ class LoadSeen extends Command.Service<LoadSeen>()("workspace/LoadSeen", {
     Browser.useSync(
       (browser) => () =>
         Effect.map(browser.loadSeen, (seen) => WorkspaceMessage.CompletedLoadSeen({ seen })),
+    ),
+  );
+}
+
+/** Notes that this browser was last in the workspace, so a visit to `/` lands here again. */
+class RememberWorkspace extends Command.Service<RememberWorkspace>()(
+  "workspace/RememberWorkspace",
+  { args: { id: Schema.String } },
+) {
+  static readonly layer = this.toLayer(
+    Browser.useSync(
+      (browser) =>
+        ({ id }) =>
+          browser.saveLastWorkspace(id),
+    ),
+  );
+}
+
+/**
+ * Loads the page in another workspace, at its home. `replace` leaves no history entry behind, as when the workspace
+ * being left was removed.
+ */
+class OpenWorkspace extends Command.Service<OpenWorkspace>()("workspace/OpenWorkspace", {
+  args: { id: Schema.String, replace: Schema.Boolean },
+  mode: "switch",
+}) {
+  static readonly layer = this.toLayer(
+    Browser.useSync(
+      (browser) =>
+        ({ id, replace }) =>
+          Effect.andThen(browser.saveLastWorkspace(id), browser.load(workspacePath(id), replace)),
     ),
   );
 }
@@ -225,7 +266,12 @@ type AgentStatus = "working" | "done" | undefined;
 
 const WorkspaceDef = Html.component({
   name: "Workspace",
-  props: Schema.Struct({ me: Me, route: AppRoute }),
+  props: Schema.Struct({
+    me: Me,
+    /** The workspace this page works in, one of `me.workspaces`. */
+    workspace: WorkspaceInfo,
+    route: AppRoute,
+  }),
   model: Schema.Struct({
     /** A sent message shows right away, until the transcript has a user turn for it. */
     pending: Schema.NullOr(
@@ -247,6 +293,7 @@ const WorkspaceDef = Html.component({
     modelMenu: Schema.Boolean,
     levelMenu: Schema.Boolean,
     accountMenu: Schema.Boolean,
+    workspaceMenu: Schema.Boolean,
   }),
   message: WorkspaceMessage,
   events: WorkspaceEvents,
@@ -298,6 +345,7 @@ const WorkspaceDef = Html.component({
       modelMenu: false,
       levelMenu: false,
       accountMenu: false,
+      workspaceMenu: false,
       mobileSidebarOpen: false,
     }),
 });
@@ -316,7 +364,16 @@ const noteSeen = WorkspaceDef.update(($) => {
   return next === null ? $.model : $.evolve({ seen: next }).run(SaveSeen.make({ seen: next }));
 });
 
-const closeMenus = { modelMenu: false, levelMenu: false, accountMenu: false } as const;
+const closeMenus = {
+  modelMenu: false,
+  levelMenu: false,
+  accountMenu: false,
+  workspaceMenu: false,
+} as const;
+
+/** The workspace menu's items: each workspace by its ID, then these. */
+const NEW_WORKSPACE = "new-workspace";
+const WORKSPACE_SETTINGS = "workspace-settings";
 
 const toggleSidebar = WorkspaceDef.update(($) =>
   $.model.mobile
@@ -384,24 +441,95 @@ const AgentIcon = WorkspaceDef.fragment((h, agent: AgentSummary) =>
 const SidebarContent = WorkspaceDef.fragment(
   (
     h,
-    model: { readonly accountMenu: boolean },
+    model: { readonly accountMenu: boolean; readonly workspaceMenu: boolean },
     section: AppRoute["_tag"],
     agents: ReadonlyArray<AgentSummary> | undefined,
     activeId: number | undefined,
     statusOf: (agent: AgentSummary) => AgentStatus,
   ) => {
-    const { me } = h.props;
+    const { me, workspace } = h.props;
     return h.div.class("flex h-full w-full flex-col bg-sidebar text-sidebar-foreground").children(
-      h.div
-        .class("flex h-14 shrink-0 items-center gap-2.5 px-4")
-        .children(
-          h.div
-            .class(
-              "flex size-7 items-center justify-center rounded-lg bg-signal text-primary-foreground shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_0_16px_-4px_var(--signal)]",
-            )
-            .children(Icon(h, Bot, "size-4")),
-          h.span.class("font-mono text-sm font-semibold tracking-tight").children("pibot"),
-        ),
+      h.div.class("flex h-14 shrink-0 items-center px-2").children(
+        Menu(h, {
+          key: "workspace",
+          props: {
+            open: model.workspaceMenu,
+            side: "bottom",
+            align: "start",
+            sideOffset: 4,
+            items: [
+              ...me.workspaces.map((item) => ({
+                value: item.id,
+                label: item.name,
+                checked: item.id === workspace.id,
+              })),
+              { value: NEW_WORKSPACE, label: "New workspace" },
+              { value: WORKSPACE_SETTINGS, label: "Workspace settings" },
+            ],
+          },
+          onEmit: {
+            RequestedOpen: () => WorkspaceMessage.ToggledWorkspaceMenu({ open: true }),
+            RequestedClose: () => WorkspaceMessage.ToggledWorkspaceMenu({ open: false }),
+            Picked: ({ value }) => WorkspaceMessage.PickedWorkspaceMenuItem({ value }),
+            Highlighted: () => undefined,
+            RequestedQuery: () => undefined,
+            Settled: () => undefined,
+          },
+          view: (workspaceMenu) =>
+            h.div.class("contents").children(
+              workspaceMenu
+                .trigger({ element: h.button.attr("type", "button") })
+                .class(sidebarButtonClass, "h-11 text-sidebar-foreground")
+                .attrs({
+                  title: "Switch workspace",
+                  "aria-label": `Workspace: ${workspace.name}. Switch workspace`,
+                })
+                .children(
+                  h.span
+                    .attr("aria-hidden", "true")
+                    .class(
+                      "flex size-7 shrink-0 items-center justify-center rounded-lg bg-signal text-primary-foreground shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_0_16px_-4px_var(--signal)]",
+                    )
+                    .children(Icon(h, Bot, "size-4")),
+                  h.div
+                    .class("flex min-w-0 flex-col text-left leading-tight")
+                    .children(
+                      h.span
+                        .class("truncate text-[0.8125rem] font-medium")
+                        .children(workspace.name),
+                      h.span
+                        .class("font-mono text-[0.6875rem] text-muted-foreground")
+                        .children("pibot"),
+                    ),
+                  Icon(h, ChevronsUpDown, "ml-auto opacity-50"),
+                ),
+              workspaceMenu.positioner(h.div.class("z-50 outline-none")).children(
+                workspaceMenu.popup(h.div.class(menuPopupClass, "w-60")).children(
+                  h.div.class(menuLabelClass).children("Workspaces"),
+                  me.workspaces.map((item) =>
+                    workspaceMenu
+                      .item({ element: h.div.key(item.id), value: item.id })
+                      .class(menuItemClass)
+                      .attr("aria-current", item.id === workspace.id ? "true" : undefined)
+                      .children(
+                        h.span.class("min-w-0 flex-1 truncate").children(item.name),
+                        item.id === workspace.id && Icon(h, Check, "opacity-70"),
+                      ),
+                  ),
+                  workspaceMenu.separator(h.div.class("-mx-1 my-1 h-px bg-border")),
+                  workspaceMenu
+                    .item({ element: h.div, value: NEW_WORKSPACE })
+                    .class(menuItemClass)
+                    .children(Icon(h, Plus), "New workspace"),
+                  workspaceMenu
+                    .item({ element: h.div, value: WORKSPACE_SETTINGS })
+                    .class(menuItemClass)
+                    .children(Icon(h, Settings), "Rename or remove…"),
+                ),
+              ),
+            ),
+        }),
+      ),
       h.div.class("flex min-h-0 flex-1 flex-col gap-2 overflow-auto").children(
         h.div.class("relative flex w-full min-w-0 flex-col px-2 pb-2").children(
           h.div
@@ -483,6 +611,7 @@ const SidebarContent = WorkspaceDef.fragment(
           .on("click", WorkspaceMessage.ClickedPanel({ panel: "connectors" }))
           .children(Icon(h, Cable), h.span.children("Connectors")),
         Menu(h, {
+          key: "account",
           props: {
             open: model.accountMenu,
             side: "top",
@@ -570,7 +699,7 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
       mobile: false,
       mobileSidebarOpen: false,
       ...closeMenus,
-    }).run(LoadSeen.make()),
+    }).run(LoadSeen.make(), RememberWorkspace.make({ id: $.props.workspace.id })),
   update: {
     // An agent started or finished work, which may have saved artifacts.
     ChangedAgents: ($) => $.combine(noteSeen, ($) => $.run(RefreshTasks.make())),
@@ -614,6 +743,29 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
     ToggledModelMenu: ($, { open }) => $.evolve({ modelMenu: open }),
     ToggledLevelMenu: ($, { open }) => $.evolve({ levelMenu: open }),
     ToggledAccountMenu: ($, { open }) => $.evolve({ accountMenu: open }),
+    ToggledWorkspaceMenu: ($, { open }) => $.evolve({ workspaceMenu: open }),
+    PickedWorkspaceMenuItem: ($, { value }) =>
+      value === NEW_WORKSPACE || value === WORKSPACE_SETTINGS
+        ? $.evolve({
+            workspaceMenu: false,
+            panel: value,
+            panelOpen: true,
+            mobileSidebarOpen: false,
+          })
+        : value === $.props.workspace.id
+          ? $.evolve({ workspaceMenu: false })
+          : $.evolve({ workspaceMenu: false }).run(
+              OpenWorkspace.make({ id: value, replace: false }),
+            ),
+    // A new workspace opens at once; a renamed one shows its new name when `me` is fetched again.
+    SavedWorkspaceDialog: ($, { workspace, created }) =>
+      created ? $.run(OpenWorkspace.make({ id: workspace.id, replace: false })) : $.model,
+    RemovedWorkspaceDialog: ($, { id }) => {
+      const next = $.props.me.workspaces.find((item) => item.id !== id);
+      return next === undefined
+        ? $.model
+        : $.run(OpenWorkspace.make({ id: next.id, replace: true }));
+    },
     PickedAccountAction: ($, { value }) =>
       value === "sign-out"
         ? $.evolve({ accountMenu: false }).emit(WorkspaceEvents.RequestedSignOut())
@@ -927,6 +1079,21 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
           props: { agents: agents ?? [], open: model.panelOpen },
           onEmit: panelEvents,
         }),
+      (model.panel === "new-workspace" || model.panel === "workspace-settings") &&
+        WorkspaceDialog(h, {
+          key: model.panel,
+          props: {
+            workspace: model.panel === "new-workspace" ? null : h.props.workspace,
+            removable: h.props.me.workspaces.length > 1,
+            open: model.panelOpen,
+          },
+          onEmit: {
+            Saved: ({ workspace, created }) =>
+              WorkspaceMessage.SavedWorkspaceDialog({ workspace, created }),
+            Removed: ({ id }) => WorkspaceMessage.RemovedWorkspaceDialog({ id }),
+            ...panelEvents,
+          },
+        }),
       model.panel === "artifact" &&
         model.artifact !== null &&
         ArtifactPanel(h, {
@@ -943,6 +1110,8 @@ export const Workspace = WorkspaceNoDeps.pipe(
     Layer.mergeAll(
       LoadSeen.layer,
       SaveSeen.layer,
+      RememberWorkspace.layer,
+      OpenWorkspace.layer,
       SendMessage.layer,
       StopAgent.layer,
       UpdateAgentModel.layer,

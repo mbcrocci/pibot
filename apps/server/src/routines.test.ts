@@ -32,6 +32,7 @@ async function setup(options: { storage?: Storage; now?: number } = {}) {
   const clock = { now: options.now ?? at("2026-10-21T08:00:00Z") };
   const storage = options.storage ?? (await openNodeSqliteStorage(":memory:"));
   workspace = await Workspace.open({
+    id: "w-test",
     userId: "person",
     storage,
     models,

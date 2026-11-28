@@ -24,7 +24,9 @@ import {
   type TaskDraft,
   type TaskStatus,
   TaskSummary,
+  WorkspaceInfo,
 } from "#domain/Api";
+import { workspaceIdOf } from "#domain/WorkspaceId";
 import { type AgentView, type LiveAgentView, toAgentView } from "#domain/Transcript";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { Context, Effect, Layer, Queue, Result, Schema, Stream } from "effect";
@@ -34,12 +36,19 @@ const Ok = Schema.Struct({ ok: Schema.Literal(true) });
 
 /**
  * Every call the page makes to apps/server, under `/api`. Commands and queries capture it, so a component's `update`
- * and `view` never name it.
+ * and `view` never name it. Everything but sign-in and the list of workspaces works in the workspace the page's URL
+ * names, under `/api/w/:workspaceId`; switching workspaces loads the page again, so one page never mixes two.
  */
 export class Api extends Context.Service<
   Api,
   {
+    /** The workspace this page works in, from its URL; null outside any workspace. */
+    readonly workspaceId: string | null;
     readonly me: Effect.Effect<Me | null, ApiError>;
+    readonly createWorkspace: (name: string) => Effect.Effect<WorkspaceInfo, ApiError>;
+    readonly renameWorkspace: (id: string, name: string) => Effect.Effect<WorkspaceInfo, ApiError>;
+    /** Stops the workspace's agents and deletes everything in it. */
+    readonly removeWorkspace: (id: string) => Effect.Effect<void, ApiError>;
     readonly models: Effect.Effect<ModelCatalog, ApiError>;
     readonly startLogin: Effect.Effect<{ readonly url: string }, ApiError>;
     readonly loginStatus: Effect.Effect<LoginStatus, ApiError>;
@@ -116,47 +125,65 @@ export class Api extends Context.Service<
   static readonly layer = Layer.effect(
     Api,
     Effect.gen(function* () {
-      const client = (yield* HttpClient.HttpClient).pipe(
+      const http = yield* HttpClient.HttpClient;
+      const workspaceId = workspaceIdOf(window.location.pathname);
+      // Outside any workspace nothing asks for workspace routes, and the server would refuse this prefix.
+      const workspaceBase = `/api/w/${workspaceId ?? "none"}`;
+      const rootClient = http.pipe(
         HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
+      );
+      const workspaceClient = http.pipe(
+        HttpClient.mapRequestInput(HttpClientRequest.prependUrl(workspaceBase)),
       );
 
       // A failed request reads the server's `{ error }`; a 401 means the session is gone.
-      const send = <A, I>(
-        request: HttpClientRequest.HttpClientRequest,
-        schema: Schema.Codec<A, I>,
-      ) =>
-        client.execute(request).pipe(
-          Effect.mapError((cause) => new ApiError({ message: cause.message, signedOut: false })),
-          Effect.flatMap((response: HttpClientResponse.HttpClientResponse) =>
-            response.status >= 200 && response.status < 300
-              ? response.json.pipe(
-                  Effect.flatMap(Schema.decodeUnknownEffect(schema)),
-                  Effect.mapError(
-                    (cause) => new ApiError({ message: cause.message, signedOut: false }),
-                  ),
-                )
-              : response.json.pipe(
-                  Effect.orElseSucceed(() => undefined),
-                  Effect.flatMap((body) =>
-                    Effect.fail(
-                      new ApiError({
-                        message:
-                          typeof body === "object" &&
-                          body !== null &&
-                          "error" in body &&
-                          typeof body.error === "string"
-                            ? body.error
-                            : `Request failed with ${response.status}`,
-                        signedOut: response.status === 401,
-                      }),
+      const sendWith =
+        (client: HttpClient.HttpClient) =>
+        <A, I>(request: HttpClientRequest.HttpClientRequest, schema: Schema.Codec<A, I>) =>
+          client.execute(request).pipe(
+            Effect.mapError((cause) => new ApiError({ message: cause.message, signedOut: false })),
+            Effect.flatMap((response: HttpClientResponse.HttpClientResponse) =>
+              response.status >= 200 && response.status < 300
+                ? response.json.pipe(
+                    Effect.flatMap(Schema.decodeUnknownEffect(schema)),
+                    Effect.mapError(
+                      (cause) => new ApiError({ message: cause.message, signedOut: false }),
+                    ),
+                  )
+                : response.json.pipe(
+                    Effect.orElseSucceed(() => undefined),
+                    Effect.flatMap((body) =>
+                      Effect.fail(
+                        new ApiError({
+                          message:
+                            typeof body === "object" &&
+                            body !== null &&
+                            "error" in body &&
+                            typeof body.error === "string"
+                              ? body.error
+                              : `Request failed with ${response.status}`,
+                          signedOut: response.status === 401,
+                        }),
+                      ),
                     ),
                   ),
-                ),
-          ),
-        );
+            ),
+          );
+
+      const send = sendWith(workspaceClient);
+      const sendRoot = sendWith(rootClient);
 
       const get = <A, I>(path: string, schema: Schema.Codec<A, I>) =>
         send(HttpClientRequest.get(path), schema);
+      const getRoot = <A, I>(path: string, schema: Schema.Codec<A, I>) =>
+        sendRoot(HttpClientRequest.get(path), schema);
+      const postRoot = <A, I>(path: string, schema: Schema.Codec<A, I>, body?: unknown) =>
+        sendRoot(
+          body === undefined
+            ? HttpClientRequest.post(path)
+            : HttpClientRequest.post(path).pipe(HttpClientRequest.bodyJsonUnsafe(body)),
+          schema,
+        );
       const post = <A, I>(path: string, schema: Schema.Codec<A, I>, body?: unknown) =>
         send(
           body === undefined
@@ -176,7 +203,7 @@ export class Api extends Context.Service<
         Stream.callback<{ readonly data: A } | { readonly error: true }>(
           Effect.fnUntraced(function* (queue) {
             const source = yield* Effect.acquireRelease(
-              Effect.sync(() => new EventSource(`/api${path}`)),
+              Effect.sync(() => new EventSource(`${workspaceBase}${path}`)),
               (source) => Effect.sync(() => source.close()),
             );
             source.addEventListener(type, (event) => {
@@ -191,18 +218,29 @@ export class Api extends Context.Service<
       const decodeAgents = Schema.decodeUnknownSync(Schema.Array(AgentSummary));
 
       return Api.of({
-        me: get("/me", Me).pipe(
+        workspaceId,
+        me: getRoot("/me", Me).pipe(
           Effect.catchIf(
             (error) => error.signedOut,
             () => Effect.succeed(null),
           ),
         ),
+        createWorkspace: (name) => postRoot("/workspaces", WorkspaceInfo, { name }),
+        renameWorkspace: (id, name) =>
+          sendRoot(
+            HttpClientRequest.patch(`/workspaces/${id}`).pipe(
+              HttpClientRequest.bodyJsonUnsafe({ name }),
+            ),
+            WorkspaceInfo,
+          ),
+        removeWorkspace: (id) =>
+          sendRoot(HttpClientRequest.delete(`/workspaces/${id}`), Ok).pipe(Effect.asVoid),
         models: get("/models", ModelCatalog),
-        startLogin: post("/auth/login", Schema.Struct({ url: Schema.String })),
-        loginStatus: get("/auth/login", LoginStatus),
-        submitLoginRedirect: (url) => post("/auth/login/redirect", LoginStatus, { url }),
-        cancelLogin: post("/auth/login/cancel", LoginStatus),
-        signOut: post("/auth/logout", Ok).pipe(Effect.asVoid),
+        startLogin: postRoot("/auth/login", Schema.Struct({ url: Schema.String })),
+        loginStatus: getRoot("/auth/login", LoginStatus),
+        submitLoginRedirect: (url) => postRoot("/auth/login/redirect", LoginStatus, { url }),
+        cancelLogin: postRoot("/auth/login/cancel", LoginStatus),
+        signOut: postRoot("/auth/logout", Ok).pipe(Effect.asVoid),
         createAgent: (draft) => post("/agents", AgentSummary, draft),
         updateAgent: (id, changes) => patch(`/agents/${id}`, AgentSummary, changes),
         removeAgent: (id) => remove(`/agents/${id}`),

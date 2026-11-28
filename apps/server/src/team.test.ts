@@ -28,6 +28,7 @@ async function setup(storage: Storage = new MemoryStorage()) {
   models.setProvider(faux.provider);
   const model = faux.getModel();
   workspace = await Workspace.open({
+    id: "w-test",
     userId: "person",
     storage,
     models,

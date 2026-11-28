@@ -1,8 +1,16 @@
 # pibot
 
-A team of agents that works for one person. Each person has their own team, memory, and work.
+A team of agents that works for one person. Each person has one or more workspaces, each with its own team, memory,
+and work.
 
 ## Language
+
+### Workspaces
+
+**Workspace**:
+One of a person's teams, with its own Chief of Staff, memory, tasks, skills, connectors, and routines. Workspaces share
+only the person's sign-in.
+_Avoid_: project, account, organization
 
 ### The team
 

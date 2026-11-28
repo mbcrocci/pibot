@@ -7,7 +7,7 @@ import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
 import type { SignIn } from "./auth.ts";
 import { ConnectorError, type Connectors, type OAuthCallbacks } from "./connectors.ts";
-import type { AppDatabase, User } from "./db.ts";
+import { type AppDatabase, MAX_WORKSPACE_NAME, type User, type WorkspaceInfo } from "./db.ts";
 import { catalog, choiceFor, validateChoice } from "./models.ts";
 import { type FactOwner, Memory, MemoryError, memory, type PageChanges } from "./memory.ts";
 import { type RoutineChanges, RoutineError } from "./routines.ts";
@@ -46,6 +46,9 @@ ${ok ? "<script>setTimeout(() => window.close(), 1500)</script>" : ""}`;
 
 const MAX_INBOUND_BYTES = 64 * 1024;
 
+/** Every workspace keeps its agents and routines running, so a person's count is capped. */
+export const MAX_WORKSPACES = 20;
+
 /**
  * A conversation view's window wide enough for the whole transcript: the web client rebuilds the transcript and the
  * system prompt from `entries`, so it needs them all rather than the newest 50.
@@ -55,12 +58,17 @@ const WHOLE_TRANSCRIPT = { min: 1_000_000 };
 type Env = { Variables: { user: User; workspace: Workspace } };
 
 /**
- * The HTTP API. Everything but health and sign-in needs a session, and every agent route reads only the signed-in
- * person's workspace, so an agent ID from another person's workspace is simply not found.
+ * The HTTP API. Everything but health and sign-in needs a session. Work happens under `/w/:workspaceId/`, which must
+ * be one of the signed-in person's workspaces, and every route there reads only that workspace, so an agent ID from
+ * another workspace is simply not found.
  */
 export function createApp(options: {
   db: AppDatabase;
-  workspaces: { get(userId: string): Promise<Workspace> };
+  workspaces: {
+    get(workspace: WorkspaceInfo): Promise<Workspace>;
+    /** Stops the workspace and deletes it with everything it holds. */
+    remove(workspace: WorkspaceInfo): Promise<void>;
+  };
   signIn?: SignIn;
   /** Where MCP sign-ins finish; absent in tests without OAuth. */
   callbacks?: OAuthCallbacks;
@@ -184,7 +192,9 @@ export function createApp(options: {
           return c.json({ error: "Invalid JSON" }, 400);
         }
       }
-      const connectors = (await workspaces.get(owner.userId)).connectors;
+      const workspace = db.workspace(owner.workspaceId);
+      if (workspace === undefined) return c.json({ error: "Not found" }, 404);
+      const connectors = (await workspaces.get(workspace)).connectors;
       try {
         await connectors?.receive(owner.id, message, c.req.header("idempotency-key"));
       } catch (error) {
@@ -201,22 +211,94 @@ export function createApp(options: {
     const user = token === undefined ? undefined : db.sessionUser(token);
     if (user === undefined) return c.json({ error: "Sign in to continue" }, 401);
     c.set("user", user);
-    c.set("workspace", await workspaces.get(user.id));
     await next();
   });
 
   app.get("/me", (c) => {
-    const { email, name } = c.var.user;
-    return c.json({ email: email ?? null, name: name ?? null });
+    const { id, email, name } = c.var.user;
+    return c.json({ email: email ?? null, name: name ?? null, workspaces: workspaceList(id) });
+  });
+
+  /** A JSON object body; anything else reads as `{}`. */
+  const body = (c: HonoContext<Env>) =>
+    c.req.json<Record<string, unknown>>().catch((): Record<string, unknown> => ({}));
+
+  const workspaceList = (userId: string) =>
+    db.workspaces(userId).map((workspace) => ({ id: workspace.id, name: workspace.name }));
+
+  /** A trimmed name no other workspace of the person has, or why it cannot be used. */
+  const workspaceName = (
+    userId: string,
+    raw: unknown,
+    except?: string,
+  ): { name: string } | { error: string } => {
+    const name = typeof raw === "string" ? raw.trim() : "";
+    if (name === "") return { error: "Give the workspace a name." };
+    if (name.length > MAX_WORKSPACE_NAME) {
+      return { error: `Keep the name to ${MAX_WORKSPACE_NAME} characters.` };
+    }
+    const taken = db
+      .workspaces(userId)
+      .some((item) => item.id !== except && item.name.toLowerCase() === name.toLowerCase());
+    return taken ? { error: "You already have a workspace with that name." } : { name };
+  };
+
+  // The person's workspaces, oldest first.
+  app.get("/workspaces", (c) => c.json(workspaceList(c.var.user.id)));
+
+  // `{ name }`: a new workspace, with its own Chief of Staff and nothing else.
+  app.post("/workspaces", async (c) => {
+    const userId = c.var.user.id;
+    const fields = await body(c);
+    const checked = workspaceName(userId, fields.name);
+    if ("error" in checked) return c.json({ error: checked.error }, 400);
+    if (db.workspaces(userId).length >= MAX_WORKSPACES) {
+      return c.json({ error: `You can have up to ${MAX_WORKSPACES} workspaces.` }, 400);
+    }
+    const workspace = db.createWorkspace(userId, checked.name);
+    await workspaces.get(workspace);
+    return c.json({ id: workspace.id, name: workspace.name }, 201);
+  });
+
+  // `{ name }`
+  app.patch("/workspaces/:workspaceId", async (c) => {
+    const userId = c.var.user.id;
+    const workspace = db.workspace(c.req.param("workspaceId"), userId);
+    if (workspace === undefined) return c.json({ error: "Not found" }, 404);
+    const checked = workspaceName(userId, (await body(c)).name, workspace.id);
+    if ("error" in checked) return c.json({ error: checked.error }, 400);
+    db.renameWorkspace(workspace.id, checked.name);
+    return c.json({ id: workspace.id, name: checked.name });
+  });
+
+  // Stops its agents and deletes the workspace with everything in it; the last one stays.
+  app.delete("/workspaces/:workspaceId", async (c) => {
+    const userId = c.var.user.id;
+    const workspace = db.workspace(c.req.param("workspaceId"), userId);
+    if (workspace === undefined) return c.json({ error: "Not found" }, 404);
+    if (db.workspaces(userId).length <= 1) {
+      return c.json({ error: "You need at least one workspace." }, 400);
+    }
+    await workspaces.remove(workspace);
+    return c.json({ ok: true });
+  });
+
+  // Everything below works in one of the person's workspaces, under `/w/:workspaceId`.
+  const scoped = new Hono<Env>();
+  scoped.use("*", async (c, next) => {
+    const workspace = db.workspace(c.req.param("workspaceId") ?? "", c.var.user.id);
+    if (workspace === undefined) return c.json({ error: "There is no such workspace." }, 404);
+    c.set("workspace", await workspaces.get(workspace));
+    await next();
   });
 
   // The selectable models and the choice a new agent starts with.
-  app.get("/models", async (c) => {
+  scoped.get("/models", async (c) => {
     const { models, defaultModel } = c.var.workspace;
     return c.json({ models: await catalog(models), default: choiceFor(models, defaultModel) });
   });
 
-  app.get("/agents", async (c) => {
+  scoped.get("/agents", async (c) => {
     const { harness } = c.var.workspace;
     const graph = await harness.watchTaskGraph(BACKGROUND_CONTEXT);
     try {
@@ -227,7 +309,7 @@ export function createApp(options: {
   });
 
   // Streams the agent list whenever a run starts or finishes, or the roster changes.
-  app.get("/agents/watch", async (c) => {
+  scoped.get("/agents/watch", async (c) => {
     const workspace = c.var.workspace;
     const graph = await workspace.harness.watchTaskGraph(BACKGROUND_CONTEXT);
     const roster = await workspace.harness.watchDoc(Roster, BACKGROUND_CONTEXT);
@@ -274,7 +356,7 @@ export function createApp(options: {
 
   // `{ name, description, instructions?, icon?, model?, thinkingLevel? }`: adds a specialist, as the Chief of Staff's
   // create_agent does.
-  app.post("/agents", async (c) => {
+  scoped.post("/agents", async (c) => {
     const body = await c.req
       .json<Record<string, unknown>>()
       .catch((): Record<string, unknown> => ({}));
@@ -314,7 +396,7 @@ export function createApp(options: {
 
   // `{ name?, description?, instructions?, icon?, model?, thinkingLevel?, reason? }`; omitted fields stay, and a
   // null `icon` goes back to the role's default. Any agent can be renamed, the Chief of Staff included.
-  app.patch("/agents/:id", async (c) => {
+  scoped.patch("/agents/:id", async (c) => {
     const id = parseId(c.req.param("id"));
     const context = withAbortSignal(c.req.raw.signal, BACKGROUND_CONTEXT);
     const workspace = c.var.workspace;
@@ -370,7 +452,7 @@ export function createApp(options: {
   });
 
   // Takes a specialist off the team and stops whatever it was doing.
-  app.delete("/agents/:id", async (c) => {
+  scoped.delete("/agents/:id", async (c) => {
     const id = parseId(c.req.param("id"));
     const context = withAbortSignal(c.req.raw.signal, BACKGROUND_CONTEXT);
     const workspace = c.var.workspace;
@@ -390,7 +472,7 @@ export function createApp(options: {
     return c.json({ ok: true });
   });
 
-  app.post("/agents/:id/messages", async (c) => {
+  scoped.post("/agents/:id/messages", async (c) => {
     const id = parseId(c.req.param("id"));
     const body = await c.req
       .json<{ content?: unknown; requestId?: unknown }>()
@@ -417,7 +499,7 @@ export function createApp(options: {
   });
 
   // Stops the agent's current run.
-  app.post("/agents/:id/abort", async (c) => {
+  scoped.post("/agents/:id/abort", async (c) => {
     const id = parseId(c.req.param("id"));
     const workspace = c.var.workspace;
     if (id === undefined || (await workspace.agent(id, BACKGROUND_CONTEXT)) === undefined) {
@@ -428,7 +510,7 @@ export function createApp(options: {
   });
 
   // Streams the agent's conversation view (transcript, live generation, inbox, usage) on every commit.
-  app.get("/agents/:id/view", async (c) => {
+  scoped.get("/agents/:id/view", async (c) => {
     const id = parseId(c.req.param("id"));
     const workspace = c.var.workspace;
     if (id === undefined || (await workspace.agent(id, BACKGROUND_CONTEXT)) === undefined) {
@@ -479,14 +561,14 @@ export function createApp(options: {
   };
 
   for (const base of ["/skills", "/agents/:id/skills"]) {
-    app.get(base, async (c) => {
+    scoped.get(base, async (c) => {
       const scope = await skillScope(c);
       if (scope === undefined) return c.json({ error: "Agent not found" }, 404);
       return c.json(await c.var.workspace.skills.list(scope));
     });
 
     // Installs a skill folder, replacing the skill of the same name.
-    app.post(
+    scoped.post(
       base,
       bodyLimit({
         maxSize: MAX_SKILL_BYTES * 2,
@@ -505,14 +587,14 @@ export function createApp(options: {
     );
 
     // The skill with all its files.
-    app.get(`${base}/:name`, async (c) => {
+    scoped.get(`${base}/:name`, async (c) => {
       const scope = await skillScope(c);
       if (scope === undefined) return c.json({ error: "Agent not found" }, 404);
       const skill = await c.var.workspace.skills.read(scope, c.req.param("name"));
       return skill === undefined ? c.json({ error: "Skill not found" }, 404) : c.json(skill);
     });
 
-    app.delete(`${base}/:name`, async (c) => {
+    scoped.delete(`${base}/:name`, async (c) => {
       const scope = await skillScope(c);
       if (scope === undefined) return c.json({ error: "Agent not found" }, 404);
       const removed = await c.var.workspace.skills.remove(scope, c.req.param("name"));
@@ -543,7 +625,7 @@ export function createApp(options: {
     return fields;
   };
 
-  app.get(
+  scoped.get(
     "/routines",
     routineRoute(async (workspace, c) =>
       c.json(await workspace.routines.list(workspace.harness, BACKGROUND_CONTEXT)),
@@ -551,7 +633,7 @@ export function createApp(options: {
   );
 
   // `{ agentId, name, prompt, schedule, timeZone, enabled? }`.
-  app.post(
+  scoped.post(
     "/routines",
     routineRoute(async (workspace, c) => {
       const body = await c.req
@@ -599,7 +681,7 @@ export function createApp(options: {
   );
 
   // `{ name?, prompt?, schedule?, timeZone?, enabled? }`; omitted fields stay.
-  app.patch(
+  scoped.patch(
     "/routines/:id",
     routineRoute(async (workspace, c) => {
       const body = await c.req
@@ -617,7 +699,7 @@ export function createApp(options: {
     }),
   );
 
-  app.delete(
+  scoped.delete(
     "/routines/:id",
     routineRoute(async (workspace, c) => {
       await workspace.harness.commit(
@@ -630,7 +712,7 @@ export function createApp(options: {
   );
 
   // Runs a routine now, whatever its schedule; its answer arrives in the agent's conversation.
-  app.post(
+  scoped.post(
     "/routines/:id/run",
     routineRoute(async (workspace, c) =>
       c.json(await workspace.routines.runNow(c.req.param("id") ?? ""), 202),
@@ -639,8 +721,6 @@ export function createApp(options: {
 
   // Memory: the team's facts and pages. Agents change it with the memory tools; the person here.
   const PERSON = { by: "person", trigger: "person" } as const;
-  const body = (c: HonoContext<Env>) =>
-    c.req.json<Record<string, unknown>>().catch((): Record<string, unknown> => ({}));
   const memoryRoute =
     (handler: (workspace: Workspace, c: HonoContext<Env>) => Promise<Response>) =>
     async (c: HonoContext<Env>) => {
@@ -680,7 +760,7 @@ export function createApp(options: {
   };
 
   // `{ facts, pages, trash }`: pages without their content, by path.
-  app.get(
+  scoped.get(
     "/memory",
     memoryRoute(async (workspace, c) => {
       const doc = await workspace.harness.snapshot(Memory, BACKGROUND_CONTEXT);
@@ -694,7 +774,7 @@ export function createApp(options: {
   );
 
   // `{ text, agentId? }`: a team fact, or one agent's own.
-  app.post(
+  scoped.post(
     "/memory/facts",
     memoryRoute(async (workspace, c) => {
       const fields = await body(c);
@@ -717,7 +797,7 @@ export function createApp(options: {
     }),
   );
 
-  app.patch(
+  scoped.patch(
     "/memory/facts/:id",
     memoryRoute(async (workspace, c) => {
       const text = optionalString((await body(c)).text);
@@ -730,7 +810,7 @@ export function createApp(options: {
     }),
   );
 
-  app.delete(
+  scoped.delete(
     "/memory/facts/:id",
     memoryRoute(async (workspace, c) => {
       const removed = await workspace.harness.commit(
@@ -744,7 +824,7 @@ export function createApp(options: {
   );
 
   // `{ path, title, summary, body }`.
-  app.post(
+  scoped.post(
     "/memory/pages",
     memoryRoute(async (workspace, c) => {
       const { path, title, summary, body: content = "" } = pageFields(await body(c));
@@ -761,13 +841,13 @@ export function createApp(options: {
   );
 
   // The page with its content, history, earlier versions, and the pages linking to it.
-  app.get(
+  scoped.get(
     "/memory/pages/:id",
     memoryRoute((workspace, c) => pageResponse(workspace, c, c.req.param("id") ?? "")),
   );
 
   // `{ path?, title?, summary?, body?, revision?, reason? }`; with `revision`, a page changed since is refused.
-  app.patch(
+  scoped.patch(
     "/memory/pages/:id",
     memoryRoute(async (workspace, c) => {
       const id = c.req.param("id") ?? "";
@@ -786,7 +866,7 @@ export function createApp(options: {
   );
 
   // Puts the page back as it was at `{ revision }`, as a new revision.
-  app.post(
+  scoped.post(
     "/memory/pages/:id/revert",
     memoryRoute(async (workspace, c) => {
       const id = c.req.param("id") ?? "";
@@ -801,7 +881,7 @@ export function createApp(options: {
   );
 
   // Moves a page to the trash; `?purge=1` removes it for good.
-  app.delete(
+  scoped.delete(
     "/memory/pages/:id",
     memoryRoute(async (workspace, c) => {
       const id = c.req.param("id") ?? "";
@@ -816,7 +896,7 @@ export function createApp(options: {
     }),
   );
 
-  app.post(
+  scoped.post(
     "/memory/pages/:id/restore",
     memoryRoute(async (workspace, c) => {
       const id = c.req.param("id") ?? "";
@@ -860,7 +940,7 @@ export function createApp(options: {
     return task === undefined ? c.json({ error: "Task not found" }, 404) : c.json(task);
   };
 
-  app.get(
+  scoped.get(
     "/tasks",
     taskRoute(async (workspace, c) =>
       c.json({ tasks: await workspace.tasks.list(workspace.harness, BACKGROUND_CONTEXT) }),
@@ -868,7 +948,7 @@ export function createApp(options: {
   );
 
   // `{ title, brief, ownerId, dependsOn?, parent?, pages?, review? }`.
-  app.post(
+  scoped.post(
     "/tasks",
     taskRoute(async (workspace, c) => {
       const fields = await body(c);
@@ -905,13 +985,13 @@ export function createApp(options: {
   );
 
   // The task with its brief, comments, history, and artifacts.
-  app.get(
+  scoped.get(
     "/tasks/:id",
     taskRoute((workspace, c) => fullTask(workspace, c, c.req.param("id") ?? "")),
   );
 
   // `{ status?, ownerId?, note? }`: accept, send back, reopen, cancel, or reassign.
-  app.patch(
+  scoped.patch(
     "/tasks/:id",
     taskRoute(async (workspace, c) => {
       const id = c.req.param("id") ?? "";
@@ -945,7 +1025,7 @@ export function createApp(options: {
   );
 
   // `{ text }`; the task's owner hears about it.
-  app.post(
+  scoped.post(
     "/tasks/:id/comments",
     taskRoute(async (workspace, c) => {
       const id = c.req.param("id") ?? "";
@@ -960,7 +1040,7 @@ export function createApp(options: {
   );
 
   // `{ path, title, summary, revision? }`: keeps the artifact in memory as a page.
-  app.post(
+  scoped.post(
     "/tasks/:id/artifacts/:name/promote",
     taskRoute(async (workspace, c) => {
       const id = c.req.param("id") ?? "";
@@ -1006,25 +1086,25 @@ export function createApp(options: {
       }
     };
 
-  app.get(
+  scoped.get(
     "/connectors",
     connectorRoute((connectors, c) =>
       c.json({ connectors: connectors.list(), presets: connectors.presets() }),
     ),
   );
   // `{ preset }`, or `{ kind, name, config, headers? }`.
-  app.post(
+  scoped.post(
     "/connectors",
     connectorRoute(async (connectors, c) => c.json(await connectors.create(await body(c)), 201)),
   );
   // `{ name?, config?, headers?, grants? }`; `grants` maps agent IDs to "read" or "write" and replaces all grants.
-  app.patch(
+  scoped.patch(
     "/connectors/:id",
     connectorRoute(async (connectors, c) =>
       c.json(await connectors.update(c.req.param("id") ?? "", await body(c))),
     ),
   );
-  app.delete(
+  scoped.delete(
     "/connectors/:id",
     connectorRoute(async (connectors, c) => {
       await connectors.remove(c.req.param("id") ?? "");
@@ -1032,19 +1112,20 @@ export function createApp(options: {
     }),
   );
   // Connects an MCP server, or returns status `authorizing` with the `authorizationUrl` to open.
-  app.post(
+  scoped.post(
     "/connectors/:id/connect",
     connectorRoute(async (connectors, c) =>
       c.json(await connectors.connect(c.req.param("id") ?? "")),
     ),
   );
   // Disconnects an MCP server and forgets its sign-in.
-  app.post(
+  scoped.post(
     "/connectors/:id/disconnect",
     connectorRoute(async (connectors, c) =>
       c.json(await connectors.disconnect(c.req.param("id") ?? "")),
     ),
   );
 
+  app.route("/w/:workspaceId", scoped);
   return app;
 }

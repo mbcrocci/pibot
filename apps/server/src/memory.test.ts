@@ -30,6 +30,7 @@ async function setup() {
   models.setProvider(faux.provider);
   const model = faux.getModel();
   workspace = await Workspace.open({
+    id: "w-test",
     userId: "person",
     storage: new MemoryStorage(),
     models,
@@ -282,9 +283,10 @@ test("the person manages memory over the API: trash, restore, and revert", async
   const db = new AppDatabase(":memory:");
   const user = db.upsertUser({ subject: "person" });
   const cookie = `pibot_session=${db.createSession(user.id)}`;
-  const app = createApp({ db, workspaces: { get: async () => open } });
+  const workspaceId = db.workspaces(user.id)[0]!.id;
+  const app = createApp({ db, workspaces: { get: async () => open, remove: async () => {} } });
   const request = async (path: string, method = "GET", body?: unknown) => {
-    const response = await app.request(`/api${path}`, {
+    const response = await app.request(`/api/w/${workspaceId}${path}`, {
       method,
       headers: { cookie, "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),

@@ -72,6 +72,7 @@ async function setup() {
   const db = new AppDatabase(":memory:");
   const user = db.upsertUser({ subject: "ada" });
   const workspace = await Workspace.open({
+    id: db.workspaces(user.id)[0]!.id,
     userId: user.id,
     storage: new MemoryStorage(),
     models,
@@ -211,7 +212,8 @@ test("an HTTP API gets its headers added, stays under its base URL, and reads on
       response.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
     });
   });
-  const { faux, db, user, connectors, specialist, toolNames, send, results, grant } = await setup();
+  const { faux, db, workspace, connectors, specialist, toolNames, send, results, grant } =
+    await setup();
   const crm = await connectors.create({
     kind: "api",
     name: "CRM",
@@ -221,7 +223,7 @@ test("an HTTP API gets its headers added, stays under its base URL, and reads on
   expect(crm.headers).toEqual(["Authorization"]);
   expect(JSON.stringify(crm)).not.toContain("s3cret");
   // Encrypted at rest.
-  expect(JSON.stringify(db.connectors(user.id))).not.toContain("s3cret");
+  expect(JSON.stringify(db.connectors(workspace.id))).not.toContain("s3cret");
 
   await grant(crm, "read");
   expect(await toolNames(specialist.id)).toContain("crm__get");
@@ -262,7 +264,7 @@ test("an inbound connector delivers posted messages to its agent as outside mess
   });
   expect(leads.inboundUrl).toMatch(/^http:\/\/pibot\.test\/api\/inbound\/[\w-]{20,}$/);
 
-  const app = createApp({ db, workspaces: { get: async () => workspace } });
+  const app = createApp({ db, workspaces: { get: async () => workspace, remove: async () => {} } });
   const post = (path: string, body: string, type = "application/json") =>
     app.request(path, {
       method: "POST",

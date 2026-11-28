@@ -259,7 +259,7 @@ export class OAuthCallbacks {
 }
 
 /**
- * One person's connectors: MCP servers, HTTP APIs, and inbound message endpoints. The person adds them and grants each
+ * One workspace's connectors: MCP servers, HTTP APIs, and inbound message endpoints. The person adds them and grants each
  * agent `read` or `write` access; agents cannot grant themselves anything. Grants are checked again at every call, so
  * a revoked grant stops an agent even mid-run. Secrets are encrypted in the app database and never reach a model.
  *
@@ -267,7 +267,8 @@ export class OAuthCallbacks {
  * selects according to its grant.
  */
 export class Connectors {
-  readonly userId: string;
+  /** The workspace the connectors belong to, and its person. */
+  readonly workspace: { readonly id: string; readonly userId: string };
   readonly #db: AppDatabase;
   readonly #vault: Vault;
   readonly #registry: Registry;
@@ -288,7 +289,7 @@ export class Connectors {
   agentExists: (agentId: ConversationId) => Promise<boolean> = async () => false;
 
   constructor(options: {
-    userId: string;
+    workspace: { readonly id: string; readonly userId: string };
     db: AppDatabase;
     vault: Vault;
     registry: Registry;
@@ -296,14 +297,14 @@ export class Connectors {
     publicUrl: string;
     presets: Preset[];
   }) {
-    this.userId = options.userId;
+    this.workspace = options.workspace;
     this.#db = options.db;
     this.#vault = options.vault;
     this.#registry = options.registry;
     this.#callbacks = options.callbacks;
     this.#publicUrl = options.publicUrl.replace(/\/$/, "");
     this.#presets = options.presets;
-    for (const row of this.#db.connectors(this.userId)) {
+    for (const row of this.#db.connectors(this.workspace.id)) {
       const record = JSON.parse(row.record) as ConnectorRecord;
       this.#records.set(record.id, record);
       this.#install(record);
@@ -469,7 +470,7 @@ export class Connectors {
     if (record === undefined) throw new ConnectorError("There is no such connector.");
     await this.#uninstall(id);
     this.#records.delete(id);
-    this.#db.deleteConnector(this.userId, id);
+    this.#db.deleteConnector(this.workspace.id, id);
     if (Object.keys(record.grants).length > 0) await this.onGrantsChanged();
   }
 
@@ -599,12 +600,12 @@ export class Connectors {
   }
 
   #secrets(id: string): Secrets {
-    const row = this.#db.connectors(this.userId).find((item) => item.id === id);
+    const row = this.#db.connectors(this.workspace.id).find((item) => item.id === id);
     return row?.secrets ? this.#vault.open<Secrets>(row.secrets) : {};
   }
 
   #save(record: ConnectorRecord, secrets: Secrets) {
-    this.#db.saveConnector(this.userId, {
+    this.#db.saveConnector(this.workspace, {
       id: record.id,
       record: JSON.stringify(record),
       secrets: this.#vault.seal(secrets),

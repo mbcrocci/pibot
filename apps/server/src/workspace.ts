@@ -1,5 +1,6 @@
-import { mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { existsSync } from "node:fs";
+import { mkdir, rename, rm } from "node:fs/promises";
+import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
@@ -22,7 +23,7 @@ import {
   type OAuthCallbacks,
   type Preset,
 } from "./connectors.ts";
-import type { AppDatabase } from "./db.ts";
+import type { AppDatabase, WorkspaceInfo } from "./db.ts";
 import { memoryExtension } from "./memory.ts";
 import { choiceFor, SELECTABLE_MODELS } from "./models.ts";
 import { RoutineScheduler, routinesExtension } from "./routines.ts";
@@ -57,11 +58,13 @@ const workingIn = (graph: TaskGraph) =>
   );
 
 /**
- * One person's pibot: their own pi-durable storage and Harness, a model catalog on their ChatGPT credential, their
- * team, their skills, and their team's memory. Nothing in it is shared with other people, so agents can only ever see and message their own
- * teammates and use their own person's skills.
+ * One workspace of one person: its own pi-durable storage and Harness, a model catalog on the person's ChatGPT
+ * credential, its team, skills, memory, tasks, routines, and connectors. Nothing in it is shared with another
+ * workspace, the same person's included, so agents can only ever see and message their own teammates and use their
+ * own workspace's skills and connectors.
  */
 export class Workspace {
+  readonly id: string;
   readonly userId: string;
   readonly harness: Harness;
   readonly storage: Storage;
@@ -77,6 +80,7 @@ export class Workspace {
   readonly selectable: readonly ModelRef[];
 
   private constructor(fields: {
+    id: string;
     userId: string;
     harness: Harness;
     storage: Storage;
@@ -89,6 +93,7 @@ export class Workspace {
     defaultModel: ModelRef;
     selectable: readonly ModelRef[];
   }) {
+    this.id = fields.id;
     this.userId = fields.userId;
     this.harness = fields.harness;
     this.storage = fields.storage;
@@ -104,11 +109,13 @@ export class Workspace {
 
   /** Opens a workspace on `storage`; creates the Chief of Staff the first time. */
   static async open(options: {
+    /** The workspace's ID, from the app database. */
+    id: string;
     userId: string;
     storage: Storage;
     models: Models;
     defaultModel: ModelRef;
-    /** The person's directory for skills: `skills/` and `agents/<id>/skills/` under it. */
+    /** The workspace's directory for skills: `skills/` and `agents/<id>/skills/` under it. */
     skillsDir: string;
     selectable?: readonly ModelRef[];
     connectors?: ConnectorSetup;
@@ -118,6 +125,7 @@ export class Workspace {
     context?: Context;
   }): Promise<Workspace> {
     const {
+      id,
       userId,
       storage,
       models,
@@ -131,7 +139,7 @@ export class Workspace {
     const connectors =
       options.connectors === undefined
         ? undefined
-        : new Connectors({ userId, registry, ...options.connectors });
+        : new Connectors({ workspace: { id, userId }, registry, ...options.connectors });
     // Tools ask which agents are working, which needs the Harness that is opened below.
     let harness: Harness | undefined;
     // Routine tools read the roster through the team, which is created next.
@@ -202,6 +210,7 @@ export class Workspace {
     // MCP servers reconnect in the background; a call made meanwhile reports the server as not connected.
     void connectors?.resume();
     return new Workspace({
+      id,
       userId,
       harness,
       storage,
@@ -250,55 +259,86 @@ export class Workspace {
   }
 }
 
-/** Opens each person's workspace on first use and keeps it open. */
+/** Opens a workspace on first use and keeps it open; `open` stands in for the disk in tests. */
 export class Workspaces {
   readonly #open = new Map<string, Promise<Workspace>>();
+  /** Workspaces removed in this process, which must never be opened again under their ID. */
+  readonly #removed = new Set<string>();
   readonly #db: AppDatabase;
   readonly #dataDir: string;
   readonly #defaultModel: ModelRef;
   readonly #connectors: Omit<ConnectorSetup, "db">;
+  readonly #opener: (workspace: WorkspaceInfo) => Promise<Workspace>;
 
   constructor(options: {
     db: AppDatabase;
     dataDir: string;
     defaultModel: ModelRef;
     connectors: Omit<ConnectorSetup, "db">;
+    open?: (workspace: WorkspaceInfo) => Promise<Workspace>;
   }) {
     this.#db = options.db;
     this.#dataDir = options.dataDir;
     this.#defaultModel = options.defaultModel;
     this.#connectors = options.connectors;
+    this.#opener = options.open ?? ((workspace) => this.#create(workspace));
   }
 
-  /** The person's workspace, opened once. A workspace whose storage failed is reopened on next use. */
-  get(userId: string): Promise<Workspace> {
-    let workspace = this.#open.get(userId);
-    if (workspace === undefined) {
-      workspace = this.#create(userId);
-      this.#open.set(userId, workspace);
-      workspace.then(
+  /** The workspace, opened once. A workspace whose storage failed is reopened on next use. */
+  get(workspace: WorkspaceInfo): Promise<Workspace> {
+    if (this.#removed.has(workspace.id)) {
+      return Promise.reject(new Error("This workspace was removed."));
+    }
+    let opening = this.#open.get(workspace.id);
+    if (opening === undefined) {
+      opening = this.#opener(workspace);
+      const current = opening;
+      this.#open.set(workspace.id, current);
+      const forget = () => {
+        if (this.#open.get(workspace.id) === current) this.#open.delete(workspace.id);
+      };
+      current.then(
         (opened) =>
           void opened.harness.closed.then((end) => {
             if (end.kind === "failed") {
-              console.error(`[pibot] workspace ${userId} failed`, end.error);
-              this.#open.delete(userId);
+              console.error(`[pibot] workspace ${workspace.id} failed`, end.error);
+              forget();
             }
           }),
-        () => this.#open.delete(userId),
+        forget,
       );
     }
-    return workspace;
+    return opening;
   }
 
   /** Opens every workspace and continues the runs the previous process left unfinished. */
   async resumeAll() {
-    for (const user of this.#db.users()) {
+    for (const workspace of this.#db.allWorkspaces()) {
       try {
-        (await this.get(user.id)).harness.resume();
+        (await this.get(workspace)).harness.resume();
       } catch (error) {
-        console.error(`[pibot] could not open workspace ${user.id}`, error);
+        console.error(`[pibot] could not open workspace ${workspace.id}`, error);
       }
     }
+  }
+
+  /**
+   * Stops the workspace's agents and routines and deletes everything it holds: its conversations, memory, tasks,
+   * skills, and connectors. The person keeps their other workspaces.
+   */
+  async remove(workspace: WorkspaceInfo) {
+    this.#removed.add(workspace.id);
+    this.#db.deleteWorkspace(workspace.id);
+    const open = this.#open.get(workspace.id);
+    this.#open.delete(workspace.id);
+    if (open !== undefined) {
+      try {
+        await (await open).close();
+      } catch (error) {
+        console.error(`[pibot] could not close workspace ${workspace.id}`, error);
+      }
+    }
+    await rm(this.#dirOf(workspace), { recursive: true, force: true });
   }
 
   async close() {
@@ -307,25 +347,50 @@ export class Workspaces {
     await Promise.allSettled(open.map(async (workspace) => (await workspace).close()));
   }
 
-  async #create(userId: string) {
-    const dir = join(this.#dataDir, "users", userId);
-    const path = join(dir, "pi-durable.sqlite");
-    await mkdir(dirname(path), { recursive: true });
-    const storage = await openNodeSqliteStorage(path);
+  #dirOf(workspace: WorkspaceInfo) {
+    return join(this.#dataDir, "users", workspace.userId, "workspaces", workspace.id);
+  }
+
+  async #create(workspace: WorkspaceInfo) {
+    const dir = this.#dirOf(workspace);
+    await this.#adoptLegacyData(workspace, dir);
+    await mkdir(dir, { recursive: true });
+    const storage = await openNodeSqliteStorage(join(dir, "pi-durable.sqlite"));
     const models = createModels({
-      credentials: this.#db.credentialStore(userId),
+      credentials: this.#db.credentialStore(workspace.userId),
       authContext: NO_AMBIENT_AUTH,
     });
     models.setProvider(openaiProvider());
     return Workspace.open({
-      userId,
+      id: workspace.id,
+      userId: workspace.userId,
       storage,
       models,
       defaultModel: this.#defaultModel,
       skillsDir: dir,
       connectors: { db: this.#db, ...this.#connectors },
-      onReport: (error) => console.error(`[pi-durable ${userId}]`, error),
+      onReport: (error) => console.error(`[pi-durable ${workspace.id}]`, error),
     });
+  }
+
+  /**
+   * Before workspaces, a person's data lived right in `users/<id>/`. Their first workspace takes it over, the first
+   * time it opens, so nothing they had is lost.
+   */
+  async #adoptLegacyData(workspace: WorkspaceInfo, dir: string) {
+    const home = join(this.#dataDir, "users", workspace.userId);
+    if (existsSync(dir) || !existsSync(join(home, "pi-durable.sqlite"))) return;
+    if (this.#db.workspaces(workspace.userId)[0]?.id !== workspace.id) return;
+    await mkdir(dir, { recursive: true });
+    for (const name of [
+      "pi-durable.sqlite",
+      "pi-durable.sqlite-wal",
+      "pi-durable.sqlite-shm",
+      "skills",
+      "agents",
+    ]) {
+      if (existsSync(join(home, name))) await rename(join(home, name), join(dir, name));
+    }
   }
 }
 

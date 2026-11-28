@@ -40,10 +40,18 @@ export const ModelCatalog = Schema.Struct({
 });
 export type ModelCatalog = typeof ModelCatalog.Type;
 
-/** The signed-in person; mirrors `GET /me` in apps/server/src/app.ts. */
+/** One of the person's workspaces: a team with its own memory, tasks, skills, connectors, and routines. */
+export const WorkspaceInfo = Schema.Struct({ id: Schema.String, name: Schema.String });
+export type WorkspaceInfo = typeof WorkspaceInfo.Type;
+
+/** The longest workspace name; mirrors `MAX_WORKSPACE_NAME` in apps/server/src/db.ts. */
+export const MAX_WORKSPACE_NAME = 60;
+
+/** The signed-in person and their workspaces, oldest first; mirrors `GET /me` in apps/server/src/app.ts. */
 export const Me = Schema.Struct({
   email: Schema.NullOr(Schema.String),
   name: Schema.NullOr(Schema.String),
+  workspaces: Schema.Array(WorkspaceInfo),
 });
 export type Me = typeof Me.Type;
 

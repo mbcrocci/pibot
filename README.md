@@ -37,12 +37,15 @@ vp run -r build     # production builds
 - **Sign-in** ([`auth.ts`](apps/server/src/auth.ts), [`identity.ts`](apps/server/src/identity.ts)): Sign in with
   ChatGPT is the only way in. The first sign-in creates the person, keyed by their ChatGPT user ID from the access
   token. Their token is stored for their agents, and the browser gets an httpOnly session cookie.
-- **App database** ([`db.ts`](apps/server/src/db.ts)): `data/app.sqlite` holds people, sessions (hashed tokens), and
-  each person's provider credentials.
-- **Workspaces** ([`workspace.ts`](apps/server/src/workspace.ts)): each person has their own pi-durable database
-  (`data/users/<id>/pi-durable.sqlite`), `Harness`, and model catalog on their own ChatGPT credential. Ambient
-  credentials such as `OPENAI_API_KEY` are ignored, so nobody's agents run on someone else's account, and agents can only
-  see their own teammates. Every workspace reopens at startup and resumes unfinished runs.
+- **App database** ([`db.ts`](apps/server/src/db.ts)): `data/app.sqlite` holds people, sessions (hashed tokens),
+  each person's provider credentials, their workspaces, and each workspace's connectors.
+- **Workspaces** ([`workspace.ts`](apps/server/src/workspace.ts), [ADR 0003](docs/adr/0003-workspaces.md)): a person
+  has one or more workspaces, each a separate team. Each has its own pi-durable database
+  (`data/users/<id>/workspaces/<workspaceId>/pi-durable.sqlite`) and `Harness`, its own skills and connectors, and a
+  model catalog on the person's ChatGPT credential, the one thing workspaces share. Ambient credentials such as
+  `OPENAI_API_KEY` are ignored, so nobody's agents run on someone else's account, and agents can only see teammates in
+  their own workspace. Every workspace reopens at startup and resumes unfinished runs. The first sign-in creates a
+  workspace named "Main"; data from before workspaces moves into each person's first one.
 - **The team** ([`team.ts`](apps/server/src/team.ts)): each agent is one long-lived conversation, listed in the `pibot.roster`
   document. Every agent gets the `team` extension: who it is, who its teammates are, `list_agents`, and
   `message_agent` (optionally waiting for the answer). The Chief of Staff also gets `staff`: `create_agent` and
@@ -53,13 +56,13 @@ vp run -r build     # production builds
   or an agent), when, and why. The person can rename any agent, the Chief of Staff included; it keeps its title, so
   teammates still find it as "Chief of Staff".
 - **Skills** ([`skills.ts`](apps/server/src/skills.ts)): a skill is a folder with a `SKILL.md` (`name` and
-  `description` in its frontmatter) and any text files it points to. The person's skills live in
-  `data/users/<id>/skills/<name>/` and every agent can use them; an agent's own live in
-  `data/users/<id>/agents/<agentId>/skills/<name>/` and win over a shared skill of the same name. Every agent gets the
+  `description` in its frontmatter) and any text files it points to. The workspace's skills live in
+  `<workspace>/skills/<name>/` and every agent in it can use them; an agent's own live in
+  `<workspace>/agents/<agentId>/skills/<name>/` and win over a shared skill of the same name. Every agent gets the
   `skills` extension: the skills it can use are listed in its prompt, and `read_skill` loads one, or a file in its
   folder. Skills are uploaded as a folder or a zip, replace the skill of the same name, and are read from disk on use.
 - **Memory** ([`memory.ts`](apps/server/src/memory.ts), [ADR 0001](docs/adr/0001-team-memory.md)): what the team
-  learned, in the person's pi-durable database. **Facts** are short statements every prompt carries, for the team or
+  learned, in the workspace's pi-durable database. **Facts** are short statements every prompt carries, for the team or
   private to one agent (`remember`, `forget`). **Pages** are free-form markdown documents in folders, such as
   `business/profile` or `avatars/busy-parent`, linked with `[[path]]`; the prompt lists their paths, titles, and
   summaries, and agents `read_page`, `write_page`, `edit_page`, `move_page`, `delete_page`, and `search_memory`. Any
@@ -99,7 +102,12 @@ vp run -r build     # production builds
 | `POST /api/auth/login/redirect`               | Finish sign-in with a pasted redirect `{ url }`                                               |
 | `POST /api/auth/login/cancel`                 | Cancel the pending sign-in                                                                    |
 | `POST /api/auth/logout`                       | End this browser's session; the person's agents keep working                                  |
-| `GET /api/me`                                 | The signed-in person's `email` and `name`                                                     |
+| `GET /api/me`                                 | The signed-in person's `email`, `name`, and `workspaces`                                      |
+| `GET /api/workspaces`                         | The person's workspaces `{ id, name }`, oldest first                                          |
+| `POST /api/workspaces`                        | Create one `{ name }`, with its own Chief of Staff                                            |
+| `PATCH /api/workspaces/:workspaceId`          | Rename it `{ name }`                                                                          |
+| `DELETE /api/workspaces/:workspaceId`         | Stop its agents and delete everything in it; the last one stays                               |
+| `… /api/w/:workspaceId/…`                     | Every route below works in that workspace, which must be the person's                         |
 | `GET /api/models`                             | Selectable models, their thinking levels, and the default                                     |
 | `GET /api/agents`                             | The team, the Chief of Staff first, with `working` and `lastEntryId`                          |
 | `GET /api/agents/watch`                       | Server-sent events: the team whenever it or a run changes                                     |
@@ -109,7 +117,7 @@ vp run -r build     # production builds
 | `POST /api/agents/:id/messages`               | Durably submit `{ content, requestId? }` → `{ submissionId }`                                 |
 | `POST /api/agents/:id/abort`                  | Stop the agent's current run                                                                  |
 | `GET /api/agents/:id/view`                    | Server-sent events: the agent's conversation view on every commit                             |
-| `GET /api/skills`                             | The person's skills, shared by every agent                                                    |
+| `GET /api/skills`                             | The workspace's skills, shared by every agent in it                                           |
 | `POST /api/skills`                            | Install a skill: a zip (`application/zip`) or `{ files: { [path]: text } }`                   |
 | `GET /api/skills/:name`                       | A skill with the contents of all its files                                                    |
 | `DELETE /api/skills/:name`                    | Remove a skill                                                                                |
@@ -130,7 +138,7 @@ vp run -r build     # production builds
 | `PATCH /api/tasks/:id`                        | Change `{ status?, ownerId?, note? }`                                                         |
 | `POST /api/tasks/:id/comments`                | Add a comment `{ text }`                                                                      |
 | `POST /api/tasks/:id/artifacts/:name/promote` | Keep a finished task's artifact in memory as `{ path, title, summary, revision? }`            |
-| `GET /api/connectors`                         | The person's connectors (status, grants, header names) and presets                            |
+| `GET /api/connectors`                         | The workspace's connectors (status, grants, header names) and presets                         |
 | `POST /api/connectors`                        | Add one: `{ preset }` or `{ kind, name, config, headers? }`                                   |
 | `PATCH /api/connectors/:id`                   | Change `{ name, config, headers, grants }`; `grants` maps agent IDs to `read` or `write`      |
 | `DELETE /api/connectors/:id`                  | Remove a connector, its tools, and its credentials                                            |
@@ -138,13 +146,14 @@ vp run -r build     # production builds
 | `POST /api/connectors/:id/disconnect`         | Disconnect an MCP server and forget its sign-in                                               |
 | `GET /api/connectors/oauth/callback`          | Where MCP sign-ins finish (no session needed)                                                 |
 | `POST /api/inbound/:token`                    | Deliver a message to an inbound connector's agent (no session needed)                         |
-| `GET /api/routines`                           | The person's routines with `nextRunAt` and their latest runs                                  |
+| `GET /api/routines`                           | The workspace's routines with `nextRunAt` and their latest runs                               |
 | `POST /api/routines`                          | Add one: `{ agentId, name, prompt, schedule, timeZone, enabled? }`                            |
 | `PATCH /api/routines/:id`                     | Change `{ name, prompt, schedule, timeZone, enabled }`                                        |
 | `DELETE /api/routines/:id`                    | Remove a routine; a run already submitted still gets its answer                               |
 | `POST /api/routines/:id/run`                  | Run it now, whatever its schedule                                                             |
 
-Everything after sign-in needs the session cookie and reads only the signed-in person's workspace.
+Everything after sign-in needs the session cookie. The routes from `/api/models` on sit under
+`/api/w/:workspaceId`, and read only that workspace; a workspace that is not the signed-in person's is not found.
 
 ## Limits for now
 

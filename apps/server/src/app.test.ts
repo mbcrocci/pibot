@@ -11,7 +11,7 @@ import { AppDatabase } from "./db.ts";
 import { identify } from "./identity.ts";
 import { CHIEF_NAME } from "./team.ts";
 import type { AgentSummary } from "./workspace.ts";
-import { Workspace } from "./workspace.ts";
+import { Workspace, Workspaces } from "./workspace.ts";
 
 const opened: Workspace[] = [];
 afterEach(async () => {
@@ -24,36 +24,48 @@ async function setup() {
   models.setProvider(faux.provider);
   const model = faux.getModel();
   const db = new AppDatabase(":memory:");
-  const workspaces = new Map<string, Promise<Workspace>>();
-  const get = (userId: string) => {
-    let workspace = workspaces.get(userId);
-    if (workspace === undefined) {
-      workspace = Workspace.open({
-        userId,
+  const workspaces = new Workspaces({
+    db,
+    dataDir: mkdtempSync(join(tmpdir(), "pibot-data-")),
+    defaultModel: { provider: model.provider, modelId: model.id },
+    connectors: {} as never,
+    open: async (info) => {
+      const open = await Workspace.open({
+        id: info.id,
+        userId: info.userId,
         storage: new MemoryStorage(),
         models,
         defaultModel: { provider: model.provider, modelId: model.id },
         skillsDir: mkdtempSync(join(tmpdir(), "pibot-skills-")),
         selectable: [{ provider: model.provider, modelId: model.id }],
-      }).then((open) => {
-        opened.push(open);
-        return open;
       });
-      workspaces.set(userId, workspace);
-    }
-    return workspace;
-  };
-  const app = createApp({ db, workspaces: { get } });
+      opened.push(open);
+      return open;
+    },
+  });
+  const app = createApp({ db, workspaces });
+  /** The open workspace with this ID. */
+  const get = (workspaceId: string) => workspaces.get(db.workspace(workspaceId)!);
 
-  /** Signs a person in and returns a fetch that carries their session cookie. */
+  /**
+   * Signs a person in. The fetch it returns carries their session cookie and works in a workspace, their first
+   * unless another is named; `root` reaches the routes outside any workspace.
+   */
   const signIn = (subject: string) => {
     const user = db.upsertUser({ subject, email: `${subject}@example.com` });
     const cookie = `pibot_session=${db.createSession(user.id)}`;
-    return (path: string, init: { method?: string; body?: string } = {}) =>
+    const root = (path: string, init: { method?: string; body?: string } = {}) =>
       app.request(`/api${path}`, {
         ...init,
         headers: { cookie, "content-type": "application/json" },
       });
+    const workspaceId = db.workspaces(user.id)[0]!.id;
+    const fetch = (
+      path: string,
+      init: { method?: string; body?: string } = {},
+      workspace = workspaceId,
+    ) => root(`/w/${workspace}${path}`, init);
+    return Object.assign(fetch, { root, user, workspaceId });
   };
   return { faux, app, db, signIn, get };
 }
@@ -61,24 +73,32 @@ async function setup() {
 test("everything but sign-in needs a session", async () => {
   const { app, db, signIn } = await setup();
   expect((await app.request("/api/health")).status).toBe(200);
-  expect((await app.request("/api/agents")).status).toBe(401);
+  expect((await app.request("/api/workspaces")).status).toBe(401);
   expect(
-    (await app.request("/api/agents", { headers: { cookie: "pibot_session=forged" } })).status,
+    (await app.request("/api/workspaces", { headers: { cookie: "pibot_session=forged" } })).status,
   ).toBe(401);
 
   const ada = signIn("ada");
-  expect(await (await ada("/me")).json()).toEqual({ email: "ada@example.com", name: null });
+  expect((await app.request(`/api/w/${ada.workspaceId}/agents`)).status).toBe(401);
+  expect(await (await ada.root("/me")).json()).toEqual({
+    email: "ada@example.com",
+    name: null,
+    workspaces: [{ id: ada.workspaceId, name: "Main" }],
+  });
 
   // Signing out ends that session only.
-  const logout = await ada("/auth/logout", { method: "POST" });
+  const logout = await ada.root("/auth/logout", { method: "POST" });
   expect(logout.headers.get("set-cookie")).toContain("pibot_session=;");
   expect(db.users()).toHaveLength(1);
 });
 
 test("each person has their own team, and cannot reach another person's agents", async () => {
-  const { faux, signIn, get, db } = await setup();
+  const { faux, signIn, get } = await setup();
   const ada = signIn("ada");
   const bob = signIn("bob");
+
+  // Bob cannot work in Ada's workspace.
+  expect((await bob("/agents", {}, ada.workspaceId)).status).toBe(404);
 
   const created = await ada("/agents", {
     method: "POST",
@@ -98,8 +118,9 @@ test("each person has their own team, and cannot reach another person's agents",
 
   faux.setResponses([fauxAssistantMessage("Hello Ada.")]);
   expect((await ada(`/agents/${writer.id}/messages`, message)).status).toBe(202);
-  const adaId = db.users().find((user) => user.subject === "ada")!.id;
-  const conversation = await (await get(adaId)).harness.conversation(writer.id, BACKGROUND_CONTEXT);
+  const conversation = await (
+    await get(ada.workspaceId)
+  ).harness.conversation(writer.id, BACKGROUND_CONTEXT);
   await conversation!.waitForIdle(BACKGROUND_CONTEXT);
   const { messages } = await conversation!.context(BACKGROUND_CONTEXT);
   expect(messages.at(-1)).toMatchObject({ content: [{ type: "text", text: "Hello Ada." }] });
@@ -254,4 +275,61 @@ test("routines are managed per person over HTTP and run on demand", async () => 
 
   expect((await ada(`/routines/${routine.id}`, { method: "DELETE" })).status).toBe(200);
   expect(await (await ada("/routines")).json()).toEqual([]);
+});
+
+test("a person has several workspaces, each its own team", async () => {
+  const { signIn, get } = await setup();
+  const ada = signIn("ada");
+  const bob = signIn("bob");
+  const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
+
+  expect((await ada.root("/workspaces", post({ name: "  " }))).status).toBe(400);
+  expect((await ada.root("/workspaces", post({ name: "main" }))).status).toBe(400);
+  const created = await ada.root("/workspaces", post({ name: " Side project " }));
+  expect(created.status).toBe(201);
+  const side = (await created.json()) as { id: string; name: string };
+  expect(side.name).toBe("Side project");
+  expect(await (await ada.root("/workspaces")).json()).toEqual([
+    { id: ada.workspaceId, name: "Main" },
+    side,
+  ]);
+  expect(await (await bob.root("/workspaces")).json()).toEqual([
+    { id: bob.workspaceId, name: "Main" },
+  ]);
+
+  // A new workspace starts with only its Chief of Staff; agents stay in the workspace they joined.
+  await ada("/agents", post({ name: "Writer", description: "Drafts copy." }));
+  const names = async (workspace: string) =>
+    ((await (await ada("/agents", {}, workspace)).json()) as AgentSummary[]).map(
+      (agent) => agent.name,
+    );
+  expect(await names(ada.workspaceId)).toEqual([CHIEF_NAME, "Writer"]);
+  expect(await names(side.id)).toEqual([CHIEF_NAME]);
+  expect((await ada("/memory/facts", post({ text: "Ships on Fridays." }), side.id)).status).toBe(
+    201,
+  );
+  const facts = async (workspace: string) =>
+    ((await (await ada("/memory", {}, workspace)).json()) as { facts: unknown[] }).facts;
+  expect(await facts(side.id)).toHaveLength(1);
+  expect(await facts(ada.workspaceId)).toHaveLength(0);
+
+  // Only its person can rename or remove a workspace.
+  const rename = (name: string) => ({ method: "PATCH", body: JSON.stringify({ name }) });
+  expect((await bob.root(`/workspaces/${side.id}`, rename("Mine"))).status).toBe(404);
+  expect((await bob.root(`/workspaces/${side.id}`, { method: "DELETE" })).status).toBe(404);
+  expect((await ada.root(`/workspaces/${side.id}`, rename("Main"))).status).toBe(400);
+  expect(await (await ada.root(`/workspaces/${side.id}`, rename("Agency"))).json()).toEqual({
+    id: side.id,
+    name: "Agency",
+  });
+
+  // Removing a workspace stops it and forgets it; the last one stays.
+  const opened = await get(side.id);
+  expect((await ada.root(`/workspaces/${side.id}`, { method: "DELETE" })).status).toBe(200);
+  expect((await opened.harness.closed).kind).not.toBe("failed");
+  expect((await ada("/agents", {}, side.id)).status).toBe(404);
+  expect(await (await ada.root("/workspaces")).json()).toEqual([
+    { id: ada.workspaceId, name: "Main" },
+  ]);
+  expect((await ada.root(`/workspaces/${ada.workspaceId}`, { method: "DELETE" })).status).toBe(400);
 });

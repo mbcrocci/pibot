@@ -28,16 +28,16 @@ const workspaces = new Workspaces({
 const deviceId = await loadDeviceId(join(config.dataDir, "device-id"));
 const signIn = new SignIn({
   deviceId,
-  // Finds or creates the person, keeps their ChatGPT token for their agents, and opens their workspace.
+  // Finds or creates the person, keeps their ChatGPT token for their agents, and opens their workspaces.
   complete: async (credential) => {
     const user = db.upsertUser(await identify(credential));
     await db.credentialStore(user.id).modify(CHATGPT_PROVIDER, async () => credential);
-    await workspaces.get(user.id);
+    await Promise.all(db.workspaces(user.id).map((workspace) => workspaces.get(workspace)));
     return db.createSession(user.id);
   },
 });
 
-// Continue any run the previous process left unfinished, in every person's workspace.
+// Continue any run the previous process left unfinished, in every workspace.
 await workspaces.resumeAll();
 
 const server = serve(
