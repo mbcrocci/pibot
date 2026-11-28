@@ -1,6 +1,6 @@
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
-import { LoaderCircle, type IconNode } from "lucide";
+import { LoaderCircle, PanelLeft, type IconNode } from "lucide";
 
 /** A lucide icon as inline SVG. Sized 1em by default; a parent's `[&_svg]` classes or `className` resize it. */
 export const Icon = <M>(h: Html.H<M>, icon: IconNode, className?: string) => {
@@ -135,3 +135,23 @@ export const ErrorText = <M>(h: Html.H<M>, error: string | null | undefined, cla
 
 export const DashedNote = <M>(h: Html.H<M>, text: string) =>
   h.p.class("rounded-md border border-dashed p-3 text-sm text-muted-foreground").children(text);
+
+/** A page's top bar: the sidebar toggle, then whatever the caller adds, such as a title and actions. */
+export const TopBar = <M>(h: Html.H<M>, onToggleSidebar: M) =>
+  h.header
+    .class("flex h-14 shrink-0 items-center gap-2.5 border-b px-3")
+    .children(
+      Button(h, "ghost", "icon-sm")
+        .attr("title", "Toggle sidebar (Ctrl+B)")
+        .on("click", onToggleSidebar)
+        .children(Icon(h, PanelLeft), h.span.class("sr-only").children("Toggle sidebar")),
+      h.span.class("h-4 w-px shrink-0 bg-border"),
+    );
+
+/** A row in a page's list column; `aria-current="page"` marks the one shown beside it. */
+export const listRowClass =
+  "relative flex w-full cursor-pointer flex-col gap-1 rounded-lg px-3 py-2.5 text-left outline-hidden ring-ring/50 transition-colors duration-150 ease-out before:absolute before:top-3 before:left-0 before:h-4 before:w-[3px] before:rounded-r-full before:bg-signal before:opacity-0 before:transition-opacity hover:bg-muted/60 focus-visible:ring-3 aria-[current=page]:bg-muted aria-[current=page]:before:opacity-100";
+
+/** A small heading over a group of rows or a section of a detail pane. */
+export const SectionLabel = <M>(h: Html.H<M>, text: string) =>
+  h.h3.class("label-mono text-[0.6875rem] text-muted-foreground").children(text);

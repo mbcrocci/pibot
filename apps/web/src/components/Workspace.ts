@@ -30,18 +30,18 @@ import {
   ScrollText,
   User,
 } from "lucide";
-import { agentRoute, AppRoute } from "../routes.ts";
+import { agentRoute, AppRoute, memoryRoute, tasksRoute } from "../routes.ts";
 import { AgentDialog } from "./AgentDialog.ts";
 import { AGENT_ICON_NODES } from "./agentIcons.ts";
 import { ArtifactPanel } from "./ArtifactPanel.ts";
 import { Chat } from "./Chat.ts";
 import { ConnectorsPanel } from "./ConnectorsPanel.ts";
-import { MemoryPanel } from "./MemoryPanel.ts";
+import { MemoryPage } from "./MemoryPage.ts";
 import { ModelSelector } from "./ModelSelector.ts";
 import { RoutinesPanel } from "./RoutinesPanel.ts";
 import { SkillsPanel } from "./SkillsPanel.ts";
 import { SystemPromptPanel } from "./SystemPromptPanel.ts";
-import { TasksPanel } from "./TasksPanel.ts";
+import { TasksPage } from "./TasksPage.ts";
 import { Button, Icon, menuItemClass, menuPopupClass } from "./ui.ts";
 
 const CHIEF_SUGGESTIONS = [
@@ -59,8 +59,6 @@ const Panel = Schema.Literals([
   "routines",
   "prompt",
   "connectors",
-  "memory",
-  "tasks",
   "artifact",
 ]);
 type Panel = typeof Panel.Type;
@@ -88,7 +86,9 @@ const WorkspaceMessage = UiSchema.TaggedEnum({
   ClickedSidebarToggle: {},
   PressedSidebarShortcut: {},
   ChangedMobile: { mobile: Schema.Boolean },
-  ClickedAgentLink: {},
+  ClickedSidebarLink: {},
+  RequestedToggleSidebarTasks: {},
+  RequestedToggleSidebarMemory: {},
   RequestedCloseMobileSidebar: {},
 });
 
@@ -193,6 +193,9 @@ const storedChoiceOf = (doc: AgentDoc | undefined): ModelChoice | undefined =>
     ? { model: doc.model, thinkingLevel: doc.thinkingLevel }
     : undefined;
 
+/** The agent the route picks; only the home route picks one. */
+const selectedOf = (route: AppRoute) => (route._tag === "Home" ? (route.search.a ?? null) : null);
+
 /** Without a selection, or after the selected agent is removed, the Chief of Staff shows. */
 const agentOf = (agents: ReadonlyArray<AgentSummary> | undefined, selected: number | null) =>
   agents?.find((item) => item.id === selected) ?? agents?.find((item) => item.role === "chief");
@@ -222,7 +225,7 @@ type AgentStatus = "working" | "done" | undefined;
 
 const WorkspaceDef = Html.component({
   name: "Workspace",
-  props: Schema.Struct({ me: Me, selected: Schema.NullOr(Schema.Number) }),
+  props: Schema.Struct({ me: Me, route: AppRoute }),
   model: Schema.Struct({
     /** A sent message shows right away, until the transcript has a user turn for it. */
     pending: Schema.NullOr(
@@ -256,9 +259,10 @@ const WorkspaceDef = Html.component({
     live: {
       query: WatchAgent,
       args: ({ props, queries }) => {
+        if (props.route._tag !== "Home") return undefined;
         const agent = agentOf(
           AsyncResult.isSuccess(queries.agents) ? queries.agents.value : undefined,
-          props.selected,
+          selectedOf(props.route),
         );
         return agent === undefined ? undefined : { id: agent.id };
       },
@@ -270,9 +274,10 @@ const WorkspaceDef = Html.component({
     ownSkills: {
       query: ListSkills,
       args: ({ props, queries }) => {
+        if (props.route._tag !== "Home") return undefined;
         const agent = agentOf(
           AsyncResult.isSuccess(queries.agents) ? queries.agents.value : undefined,
-          props.selected,
+          selectedOf(props.route),
         );
         return agent === undefined
           ? undefined
@@ -304,7 +309,10 @@ const agentsOf = (result: AsyncResult.AsyncResult<ReadonlyArray<AgentSummary>, u
 const noteSeen = WorkspaceDef.update(($) => {
   const agents = agentsOf($.queries.agents);
   if ($.model.seen === null || agents === undefined) return $.model;
-  const next = markSeen($.model.seen, agents, agentOf(agents, $.props.selected)?.id);
+  // Only the conversation on screen counts as seen.
+  const activeId =
+    $.props.route._tag === "Home" ? agentOf(agents, selectedOf($.props.route))?.id : undefined;
+  const next = markSeen($.model.seen, agents, activeId);
   return next === null ? $.model : $.evolve({ seen: next }).run(SaveSeen.make({ seen: next }));
 });
 
@@ -377,6 +385,7 @@ const SidebarContent = WorkspaceDef.fragment(
   (
     h,
     model: { readonly accountMenu: boolean },
+    section: AppRoute["_tag"],
     agents: ReadonlyArray<AgentSummary> | undefined,
     activeId: number | undefined,
     statusOf: (agent: AgentSummary) => AgentStatus,
@@ -440,7 +449,7 @@ const SidebarContent = WorkspaceDef.fragment(
                           "aria-current": agent.id === activeId ? "page" : undefined,
                         })
                         .class(sidebarButtonClass, "h-9")
-                        .on("click", WorkspaceMessage.ClickedAgentLink())
+                        .on("click", WorkspaceMessage.ClickedSidebarLink())
                         .children(
                           AgentIcon(h, agent),
                           h.span.class("truncate").children(agent.name),
@@ -452,15 +461,21 @@ const SidebarContent = WorkspaceDef.fragment(
         ),
       ),
       h.div.class("flex flex-col gap-0.5 p-2").children(
-        h.button
-          .attr("type", "button")
+        h.a
+          .attrs({
+            href: AppRoute.print(tasksRoute()),
+            "aria-current": section === "Tasks" ? "page" : undefined,
+          })
           .class(sidebarButtonClass, "h-8")
-          .on("click", WorkspaceMessage.ClickedPanel({ panel: "tasks" }))
+          .on("click", WorkspaceMessage.ClickedSidebarLink())
           .children(Icon(h, ClipboardList), h.span.children("Tasks")),
-        h.button
-          .attr("type", "button")
+        h.a
+          .attrs({
+            href: AppRoute.print(memoryRoute()),
+            "aria-current": section === "Memory" ? "page" : undefined,
+          })
           .class(sidebarButtonClass, "h-8")
-          .on("click", WorkspaceMessage.ClickedPanel({ panel: "memory" }))
+          .on("click", WorkspaceMessage.ClickedSidebarLink())
           .children(Icon(h, Brain), h.span.children("Memory")),
         h.button
           .attr("type", "button")
@@ -570,7 +585,7 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
     },
     CompletedLoadSeen: ($, { seen }) => $.combine(($) => $.evolve({ seen }), noteSeen),
     RequestedSendChat: ($, { text }) => {
-      const agent = agentOf(agentsOf($.queries.agents), $.props.selected);
+      const agent = agentOf(agentsOf($.queries.agents), selectedOf($.props.route));
       if (agent === undefined) return $.model;
       const live = $.queries.live;
       const turns = AsyncResult.isSuccess(live) ? (live.value.view?.transcript.turns ?? []) : [];
@@ -580,7 +595,7 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
       );
     },
     RequestedStopChat: ($) => {
-      const agent = agentOf(agentsOf($.queries.agents), $.props.selected);
+      const agent = agentOf(agentsOf($.queries.agents), selectedOf($.props.route));
       return agent === undefined ? $.model : $.run(StopAgent.make({ id: agent.id }));
     },
     RequestedOpenChatArtifact: ($, { artifact }) =>
@@ -588,7 +603,7 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
     FailedSendMessage: ($, { error }) => $.evolve({ pending: null, error }),
     FailedStopAgent: ($, { error }) => $.evolve({ error }),
     PickedModelChoice: ($, { choice }) => {
-      const agent = agentOf(agentsOf($.queries.agents), $.props.selected);
+      const agent = agentOf(agentsOf($.queries.agents), selectedOf($.props.route));
       return agent === undefined
         ? $.model
         : $.evolve({ switching: choice, ...closeMenus }).run(
@@ -617,7 +632,9 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
     ClickedSidebarToggle: toggleSidebar,
     PressedSidebarShortcut: toggleSidebar,
     ChangedMobile: ($, { mobile }) => $.evolve({ mobile, mobileSidebarOpen: false }),
-    ClickedAgentLink: ($) => $.evolve({ mobileSidebarOpen: false }),
+    ClickedSidebarLink: ($) => $.evolve({ mobileSidebarOpen: false }),
+    RequestedToggleSidebarTasks: toggleSidebar,
+    RequestedToggleSidebarMemory: toggleSidebar,
     RequestedCloseMobileSidebar: ($) => $.evolve({ mobileSidebarOpen: false }),
   },
   subscriptions: () => [
@@ -634,7 +651,8 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
   ],
   view: (h, model) => {
     const agents = agentsOf(h.queries.agents);
-    const agent = agentOf(agents, h.props.selected);
+    const { route } = h.props;
+    const agent = agentOf(agents, selectedOf(route));
     const live = AsyncResult.isSuccess(h.queries.live) ? h.queries.live.value : undefined;
     const view = live?.view ?? undefined;
     const transcript = view?.transcript ?? emptyTranscript;
@@ -661,7 +679,7 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
     const artifacts = AsyncResult.isSuccess(h.queries.tasks)
       ? taskArtifacts(h.queries.tasks.value)
       : [];
-    const activeId = agent?.id;
+    const activeId = route._tag === "Home" ? agent?.id : undefined;
     const statusOf = (item: AgentSummary): AgentStatus => {
       if (item.working) return "working";
       const known = model.seen?.[item.id];
@@ -680,7 +698,7 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
         model.sidebarOpen &&
         h.aside
           .class("sticky top-0 h-svh w-64 shrink-0 overflow-hidden")
-          .children(SidebarContent(h, model, agents, activeId, statusOf)),
+          .children(SidebarContent(h, model, route._tag, agents, activeId, statusOf)),
       model.mobile &&
         Dialog(h, {
           key: "mobile-sidebar",
@@ -710,7 +728,7 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
                       )
                       .children(
                         dialog.title(h.h2).class("sr-only").children("Sidebar"),
-                        SidebarContent(h, model, agents, activeId, statusOf),
+                        SidebarContent(h, model, route._tag, agents, activeId, statusOf),
                       ),
                   ),
               ),
@@ -725,7 +743,26 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
           !model.mobile && !model.sidebarOpen && "ml-2",
         )
         .children(
-          agent !== undefined &&
+          route._tag === "Tasks" &&
+            TasksPage(h, {
+              props: { agents: agents ?? [], task: route.search.task ?? null },
+              onEmit: {
+                RequestedToggleSidebar: () => WorkspaceMessage.RequestedToggleSidebarTasks(),
+              },
+            }),
+          route._tag === "Memory" &&
+            MemoryPage(h, {
+              props: {
+                agents: agents ?? [],
+                page: route.search.page ?? null,
+                view: route.search.view ?? null,
+              },
+              onEmit: {
+                RequestedToggleSidebar: () => WorkspaceMessage.RequestedToggleSidebarMemory(),
+              },
+            }),
+          route._tag === "Home" &&
+            agent !== undefined &&
             h.header
               .class("flex h-14 shrink-0 items-center justify-between gap-4 border-b px-3")
               .children(
@@ -795,7 +832,8 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
                       .children(Icon(h, Pencil), Label(h, "Edit")),
                   ),
               ),
-          agent !== undefined &&
+          route._tag === "Home" &&
+            agent !== undefined &&
             Chat(h, {
               key: String(agent.id),
               props: {
@@ -889,21 +927,11 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
           props: { agents: agents ?? [], open: model.panelOpen },
           onEmit: panelEvents,
         }),
-      model.panel === "tasks" &&
-        TasksPanel(h, {
-          props: { agents: agents ?? [], open: model.panelOpen },
-          onEmit: panelEvents,
-        }),
       model.panel === "artifact" &&
         model.artifact !== null &&
         ArtifactPanel(h, {
           key: `${model.artifact.taskId}/${model.artifact.name}`,
           props: { artifact: model.artifact, agents: agents ?? [], open: model.panelOpen },
-          onEmit: panelEvents,
-        }),
-      model.panel === "memory" &&
-        MemoryPanel(h, {
-          props: { agents: agents ?? [], open: model.panelOpen },
           onEmit: panelEvents,
         }),
     );

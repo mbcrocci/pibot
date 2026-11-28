@@ -27,7 +27,8 @@ class SignOut extends Command.Service<SignOut>()("auth/SignOut", { invalidates: 
   static readonly layer = this.toLayer(Api.useSync((api) => () => Effect.ignore(api.signOut)));
 }
 
-const homeOf = (route: AppRoute) => (route._tag === "Home" ? route : agentRoute(undefined));
+/** An unknown path goes to the workspace's home. */
+const knownOf = (route: AppRoute) => (route._tag === "NotFound" ? agentRoute(undefined) : route);
 
 export const AppNoDeps = Html.component({
   name: "App",
@@ -37,17 +38,17 @@ export const AppNoDeps = Html.component({
   queries: { me: { query: GetMe, args: () => ({}) } },
 }).make({
   init: ($) =>
-    $.props.route._tag === "Home"
+    $.props.route._tag !== "NotFound"
       ? { route: $.props.route }
-      : $.set({ route: homeOf($.props.route) }).run(
-          Router.replace(AppRoute, homeOf($.props.route)).pipe(Command.asNoop),
+      : $.set({ route: knownOf($.props.route) }).run(
+          Router.replace(AppRoute, knownOf($.props.route)).pipe(Command.asNoop),
         ),
   update: {
     ChangedRoute: ($, { route }) =>
-      route._tag === "Home"
+      route._tag !== "NotFound"
         ? $.evolve({ route })
-        : $.evolve({ route: homeOf(route) }).run(
-            Router.replace(AppRoute, homeOf(route)).pipe(Command.asNoop),
+        : $.evolve({ route: knownOf(route) }).run(
+            Router.replace(AppRoute, knownOf(route)).pipe(Command.asNoop),
           ),
     SignedInSignIn: ($) => $.run(RefreshMe.make()),
     RequestedSignOutWorkspace: ($) => $.run(SignOut.make()),
@@ -64,10 +65,7 @@ export const AppNoDeps = Html.component({
     return person === null
       ? SignIn(h, { onEmit: { SignedIn: () => AppMessage.SignedInSignIn() } })
       : Workspace(h, {
-          props: {
-            me: person,
-            selected: model.route._tag === "Home" ? (model.route.search.a ?? null) : null,
-          },
+          props: { me: person, route: model.route },
           onEmit: { RequestedSignOut: () => AppMessage.RequestedSignOutWorkspace() },
         });
   },
