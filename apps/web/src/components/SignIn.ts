@@ -146,68 +146,90 @@ export const SignInNoDeps = Html.component({
     CompletedCancelLogin: ($) => $.evolve({ phase: "idle", url: null }),
   },
   view: (h, model) =>
-    h.main.class("grid min-h-dvh place-items-center p-6").children(
-      h.div.class("flex w-full max-w-sm flex-col gap-6").children(
+    h.main
+      .class("relative isolate grid min-h-dvh place-items-center overflow-hidden bg-background p-6")
+      .children(
         h.div
-          .class("flex flex-col items-center gap-3 text-center")
+          .attr("aria-hidden", "true")
+          .class("pointer-events-none absolute inset-0 -z-10 bg-field"),
+        h.div
+          .attr("aria-hidden", "true")
+          .class(
+            "pointer-events-none absolute top-1/2 left-1/2 -z-10 size-[32rem] -translate-x-1/2 -translate-y-[60%] rounded-full bg-signal/6 blur-3xl",
+          ),
+        h.div
+          .class(
+            "flex w-full max-w-sm flex-col gap-8 animate-in fade-in-0 slide-in-from-bottom-2 duration-400 ease-out motion-reduce:animate-none",
+          )
           .children(
             h.div
-              .class("flex size-12 items-center justify-center rounded-xl bg-muted")
-              .children(Icon(h, Bot, "size-6")),
-            h.h1.class("text-2xl font-semibold").children("pibot"),
-            h.p
-              .class("text-sm text-balance text-muted-foreground")
+              .class("flex flex-col items-center gap-4 text-center")
               .children(
-                "Your Chief of Staff and a team of agents that work together for you. They run on your ChatGPT subscription.",
-              ),
-          ),
-        model.phase === "idle"
-          ? Button(h, "default", "lg")
-              .on("click", SignInMessage.ClickedContinue())
-              .children("Continue with ChatGPT")
-          : h.div.class("flex flex-col gap-4 text-sm").children(
-              h.div
-                .class("flex items-center gap-2 text-muted-foreground")
-                .children(Spinner(h, "size-4"), "Waiting for you to finish signing in…"),
-              model.url !== null &&
-                h.a
-                  .attrs({ href: model.url, target: "_blank", rel: "noreferrer" })
-                  .class(buttonClass("outline", "sm"), "self-start")
-                  .children(Icon(h, ExternalLink), "Open the sign-in page"),
-              h.form
-                .class("flex flex-col gap-2")
-                .on("submit", SignInMessage.SubmittedRedirect())
-                .children(
-                  h.label
-                    .attr("for", "chatgpt-redirect")
-                    .class("text-muted-foreground")
-                    .children(
-                      "If the page doesn't finish on its own, paste the address it ended on:",
-                    ),
-                  h.div.class("flex gap-2").children(
-                    h.input
-                      .attrs({
-                        id: "chatgpt-redirect",
-                        placeholder: "http://127.0.0.1:1455/auth/callback?code=…",
-                      })
-                      .class(inputClass)
-                      .value(model.redirect)
-                      .on("input", ({ value }) => SignInMessage.UpdatedRedirect({ value })),
-                    h.button
-                      .attr("type", "submit")
-                      .class(buttonClass("secondary"))
-                      .disabled(model.redirect.trim() === "")
-                      .children("Submit"),
+                h.div
+                  .class(
+                    "flex size-12 items-center justify-center rounded-2xl bg-signal text-primary-foreground shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_0_40px_-8px_var(--signal)]",
+                  )
+                  .children(Icon(h, Bot, "size-6")),
+                h.div
+                  .class("flex flex-col items-center gap-2")
+                  .children(
+                    h.span.class("label-mono text-muted-foreground/70").children("Agent workspace"),
+                    h.h1.class("font-mono text-3xl font-semibold tracking-tight").children("pibot"),
                   ),
+                h.p
+                  .class("text-sm/relaxed text-balance text-muted-foreground")
+                  .children(
+                    "Your Chief of Staff and a team of agents that work together for you. They run on your ChatGPT subscription.",
+                  ),
+              ),
+            model.phase === "idle"
+              ? Button(h, "default", "lg")
+                  .class("h-10 rounded-xl")
+                  .on("click", SignInMessage.ClickedContinue())
+                  .children("Continue with ChatGPT")
+              : h.div.class("flex flex-col gap-4 text-sm").children(
+                  h.div
+                    .class("flex items-center gap-2 text-muted-foreground")
+                    .children(Spinner(h, "size-4"), "Waiting for you to finish signing in…"),
+                  model.url !== null &&
+                    h.a
+                      .attrs({ href: model.url, target: "_blank", rel: "noreferrer" })
+                      .class(buttonClass("outline", "sm"), "self-start")
+                      .children(Icon(h, ExternalLink), "Open the sign-in page"),
+                  h.form
+                    .class("flex flex-col gap-2")
+                    .on("submit", SignInMessage.SubmittedRedirect())
+                    .children(
+                      h.label
+                        .attr("for", "chatgpt-redirect")
+                        .class("text-muted-foreground")
+                        .children(
+                          "If the page doesn't finish on its own, paste the address it ended on:",
+                        ),
+                      h.div.class("flex gap-2").children(
+                        h.input
+                          .attrs({
+                            id: "chatgpt-redirect",
+                            placeholder: "http://127.0.0.1:1455/auth/callback?code=…",
+                          })
+                          .class(inputClass)
+                          .value(model.redirect)
+                          .on("input", ({ value }) => SignInMessage.UpdatedRedirect({ value })),
+                        h.button
+                          .attr("type", "submit")
+                          .class(buttonClass("secondary"))
+                          .disabled(model.redirect.trim() === "")
+                          .children("Submit"),
+                      ),
+                    ),
+                  Button(h, "ghost")
+                    .class("self-start")
+                    .on("click", SignInMessage.ClickedCancel())
+                    .children("Cancel"),
                 ),
-              Button(h, "ghost")
-                .class("self-start")
-                .on("click", SignInMessage.ClickedCancel())
-                .children("Cancel"),
-            ),
-        ErrorText(h, model.error, "text-center"),
+            ErrorText(h, model.error, "text-center"),
+          ),
       ),
-    ),
 });
 
 export const SignIn = SignInNoDeps.pipe(

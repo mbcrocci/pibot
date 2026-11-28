@@ -84,6 +84,9 @@ const toolVerb: Record<ToolStep["status"], string> = {
   error: "Failed to call",
 };
 
+// Suggestions cascade in with shrinking gaps, so the group reads as one entrance rather than a queue.
+const STAGGER_MS = [0, 45, 80, 105];
+
 const servers: Record<string, string> = { meta_ads: "Meta Ads" };
 
 /** `mcp__meta_ads__get_insights` reads as `get_insights · Meta Ads`. */
@@ -101,7 +104,7 @@ const traceTriggerClass =
   "group/trace-trigger flex w-fit max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md text-left text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 has-[[data-status=error]]:text-destructive";
 
 const tracePanelClass =
-  "mt-2 mb-1 ml-[calc(--spacing(2)-1px)] min-w-0 border-l pr-1 pl-4 leading-relaxed wrap-break-word text-muted-foreground";
+  "mt-2 mb-1 ml-[calc(--spacing(2)-1px)] min-w-0 border-l border-border pr-1 pl-4 leading-relaxed wrap-break-word text-muted-foreground";
 
 const TraceLine = <M>(
   h: Html.H<M>,
@@ -181,7 +184,7 @@ const ToolRow = ChatDef.fragment((h, step: ToolStep, open: boolean | undefined) 
     panel: () => [
       h.div
         .class(
-          "flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-input text-xs text-foreground dark:bg-input/30",
+          "flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-sidebar/60 text-xs text-foreground",
         )
         .children(
           h.pre
@@ -274,10 +277,10 @@ const UserMessage = ChatDef.fragment((h, turn: Extract<Turn, { role: "user" }>) 
         .class("flex w-full min-w-0 flex-col items-end gap-2.5 wrap-break-word")
         .children(
           turn.from !== undefined &&
-            h.span.class("text-xs text-muted-foreground").children(`From ${turn.from.name}`),
+            h.span.class("label-mono text-muted-foreground/70").children(`From ${turn.from.name}`),
           h.div
             .class(
-              "w-fit max-w-[80%] min-w-0 overflow-hidden rounded-xl bg-muted px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap wrap-break-word",
+              "w-fit max-w-[80%] min-w-0 overflow-hidden rounded-2xl rounded-br-md border border-border bg-muted px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap wrap-break-word",
             )
             .children(turn.text),
         ),
@@ -366,7 +369,7 @@ export const Chat = ChatDef.make({
                     })
                     .class(
                       buttonClass("secondary", "icon-sm"),
-                      "absolute bottom-4 left-1/2 -translate-x-1/2 border-border bg-background text-foreground transition-[translate,scale,opacity] duration-200 hover:bg-muted data-[active=false]:pointer-events-none data-[active=false]:translate-y-full data-[active=false]:scale-95 data-[active=false]:opacity-0",
+                      "absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border-border bg-popover text-foreground shadow-lg shadow-black/20 transition-[translate,scale,opacity] duration-200 ease-out hover:bg-accent data-[active=false]:pointer-events-none data-[active=false]:translate-y-full data-[active=false]:scale-95 data-[active=false]:opacity-0",
                     )
                     .children(
                       Icon(h, ArrowDown),
@@ -375,74 +378,89 @@ export const Chat = ChatDef.make({
                 ),
       ),
 
-      h.div.class("mx-auto flex w-full max-w-3xl flex-col gap-2 px-6 pb-6").children(
-        transcript.retry !== undefined &&
-          h.p
-            .class("text-xs text-muted-foreground")
-            .children(`Retrying after an error: ${transcript.retry.error}`),
-        turns.length === 0 &&
-          !h.props.loading &&
-          h.props.suggestions.length > 0 &&
-          h.div
-            .class("flex scroll-fade-x gap-2 overflow-x-auto overscroll-x-contain no-scrollbar")
-            .children(
-              h.props.suggestions.map((suggestion) =>
-                Button(h, "outline", "sm")
+      h.div
+        .class("mx-auto flex w-full max-w-3xl flex-col gap-3 px-4 pb-4 sm:px-6 sm:pb-6")
+        .children(
+          transcript.retry !== undefined &&
+            h.p
+              .class("text-xs text-muted-foreground")
+              .children(`Retrying after an error: ${transcript.retry.error}`),
+          turns.length === 0 &&
+            !h.props.loading &&
+            h.props.suggestions.length > 0 &&
+            h.div.class("grid grid-cols-1 gap-2 sm:grid-cols-2").children(
+              h.props.suggestions.map((suggestion, index) =>
+                h.button
                   .key(suggestion)
-                  .class("shrink-0")
+                  .attr("type", "button")
+                  .style({ animationDelay: `${STAGGER_MS[index] ?? 120}ms` })
+                  .class(
+                    "group/suggestion flex min-w-0 cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-card/50 px-3 py-2.5 text-left text-[0.8125rem] text-muted-foreground transition-[color,background-color,border-color,scale] duration-150 ease-out outline-none animate-in duration-200 ease-out fade-in-0 slide-in-from-bottom-1 fill-mode-both hover:border-foreground/15 hover:bg-card hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40 active:scale-[0.98] motion-reduce:animate-none",
+                  )
                   .on("click", ChatMessage.ClickedSuggestion({ text: suggestion }))
-                  .children(suggestion),
+                  .children(
+                    h.span
+                      .attr("aria-hidden", "true")
+                      .class(
+                        "font-mono text-[0.6875rem] text-muted-foreground/50 transition-colors duration-150 group-hover/suggestion:text-signal",
+                      )
+                      .children(String(index + 1).padStart(2, "0")),
+                    h.span.class("truncate").children(suggestion),
+                  ),
               ),
             ),
-        h.form.on("submit", ChatMessage.SubmittedDraft()).children(
-          h.div
-            .attr("role", "group")
-            .class(
-              "relative flex h-auto w-full min-w-0 flex-col rounded-lg border border-input transition-[border-color,box-shadow] duration-150 ease-out has-[textarea:focus-visible]:border-ring/70 has-[textarea:focus-visible]:ring-3 has-[textarea:focus-visible]:ring-ring/15 dark:bg-input/30",
-            )
-            .children(
-              h.textarea
-                .attrs({ placeholder: h.props.placeholder, "aria-label": "Message", rows: "1" })
-                .class(
-                  textareaClass,
-                  "max-h-64 min-h-14 flex-1 resize-none rounded-none border-0 bg-transparent py-2 shadow-none ring-0 focus-visible:ring-0 dark:bg-transparent",
-                )
-                .value(model.draft)
-                .on("input", ({ value }) => ChatMessage.UpdatedDraft({ value }))
-                .on(
-                  "keydown",
-                  ({ key, shift, composing }) =>
-                    key === "Enter" && !shift && !composing
-                      ? ChatMessage.PressedDraftKey({ key, shift, composing })
-                      : undefined,
-                  { preventDefault: true },
-                ),
-              h.div
-                .class(
-                  "flex h-auto w-full items-center justify-start gap-2 px-2.5 pt-1 pb-2 text-sm font-medium text-muted-foreground",
-                )
-                .children(
-                  h.slots.composer,
-                  transcript.busy && pending === null
-                    ? Button(h, "default", "icon-sm")
-                        .class("ml-auto size-8")
-                        .on("click", ChatMessage.ClickedStop())
-                        .children(
-                          Icon(h, Square, "fill-current"),
-                          h.span.class("sr-only").children("Stop"),
-                        )
-                    : h.button
-                        .attr("type", "submit")
-                        .class(buttonClass("default", "icon-sm"), "ml-auto size-8")
-                        .disabled(!canSend)
-                        .children(
-                          busy ? Spinner(h) : Icon(h, ArrowUp),
-                          h.span.class("sr-only").children("Send"),
-                        ),
-                ),
-            ),
+          h.form.on("submit", ChatMessage.SubmittedDraft()).children(
+            h.div
+              .attr("role", "group")
+              .class(
+                "relative flex h-auto w-full min-w-0 flex-col rounded-xl border border-input bg-card shadow-[inset_0_1px_0_rgb(255_255_255/0.04),0_8px_24px_-12px_rgb(0_0_0/0.45)] transition-[border-color,box-shadow] duration-200 ease-out has-[textarea:focus-visible]:border-signal/40 has-[textarea:focus-visible]:shadow-[inset_0_1px_0_rgb(255_255_255/0.04),0_0_0_3px_color-mix(in_oklch,var(--signal)_10%,transparent),0_8px_32px_-12px_color-mix(in_oklch,var(--signal)_25%,transparent)]",
+              )
+              .children(
+                h.textarea
+                  .attrs({ placeholder: h.props.placeholder, "aria-label": "Message", rows: "1" })
+                  .class(
+                    textareaClass,
+                    "max-h-64 min-h-14 flex-1 resize-none rounded-none border-0 bg-transparent px-3.5 pt-3 pb-2 shadow-none ring-0 focus-visible:ring-0 dark:bg-transparent",
+                  )
+                  .value(model.draft)
+                  .on("input", ({ value }) => ChatMessage.UpdatedDraft({ value }))
+                  .on(
+                    "keydown",
+                    ({ key, shift, composing }) =>
+                      key === "Enter" && !shift && !composing
+                        ? ChatMessage.PressedDraftKey({ key, shift, composing })
+                        : undefined,
+                    { preventDefault: true },
+                  ),
+                h.div
+                  .class(
+                    "flex h-auto w-full items-center justify-start gap-2 px-2 pt-1 pb-2 text-sm font-medium text-muted-foreground",
+                  )
+                  .children(
+                    h.slots.composer,
+                    transcript.busy && pending === null
+                      ? Button(h, "default", "icon-sm")
+                          .class("ml-auto size-8 rounded-lg")
+                          .on("click", ChatMessage.ClickedStop())
+                          .children(
+                            Icon(h, Square, "fill-current"),
+                            h.span.class("sr-only").children("Stop"),
+                          )
+                      : h.button
+                          .attr("type", "submit")
+                          .class(
+                            buttonClass("default", "icon-sm"),
+                            "ml-auto size-8 rounded-lg disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-none",
+                          )
+                          .disabled(!canSend)
+                          .children(
+                            busy ? Spinner(h) : Icon(h, ArrowUp),
+                            h.span.class("sr-only").children("Send"),
+                          ),
+                  ),
+              ),
+          ),
         ),
-      ),
     );
   },
 });

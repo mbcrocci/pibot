@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "./utilities.css";
+@import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
 
 @custom-variant dark (&:is(.dark *));
@@ -26,6 +27,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-signal: var(--signal);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -44,84 +46,85 @@
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
-/* Source: https://manager.shadcndesign.com/s/GaESIZEP8JOrHJNE9W2aKw/overview
- * Extracted from the public preview. Component-specific edits are not theme tokens.
+/* Theme: a cool ink canvas with one luminous "signal" accent. Surfaces step up in lightness, never in hue,
+ * so the accent is the only colour that speaks: it marks what is live, selected or ready to act.
  */
 :root {
   --radius: 0.625rem;
   --spacing: 0.25rem;
-  --app-font-weight-normal: 350;
-  --app-font-weight-medium: 450;
-  --app-font-sans: "Geist Mono Variable", ui-monospace, monospace;
+  --app-font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --app-font-mono: "Geist Mono Variable", ui-monospace, monospace;
   --app-font-serif: Georgia, serif;
-  --background: oklch(0.985 0 0);
-  --foreground: oklch(0.2 0 0);
-  --card: oklch(0.985 0 0);
-  --card-foreground: oklch(0.2 0 0);
-  --popover: oklch(0.99 0 0);
-  --popover-foreground: oklch(0.2 0 0);
-  --primary: oklch(0.7767 0.1369 80.762);
-  --primary-foreground: oklch(0.24 0.035 70);
-  --secondary: oklch(0.955 0 0);
-  --secondary-foreground: oklch(0.2 0 0);
-  --muted: oklch(0.935 0 0);
-  --muted-foreground: oklch(0.5 0 0);
-  --accent: oklch(0.925 0 0);
-  --accent-foreground: oklch(0.2 0 0);
-  --destructive: oklch(0.5 0.2 27);
-  --border: oklch(0.86 0 0);
-  --input: oklch(0.84 0 0);
-  --ring: oklch(0.74 0.12 75);
-  --chart-1: oklch(0.83 0.15 87);
-  --chart-2: oklch(0.76 0.135 75);
-  --chart-3: oklch(0.68 0.13 68);
-  --chart-4: oklch(0.59 0.115 62);
-  --chart-5: oklch(0.5 0.095 58);
-  --sidebar: oklch(0.975 0 0);
-  --sidebar-foreground: oklch(0.2 0 0);
-  --sidebar-primary: oklch(0.76 0.135 75);
-  --sidebar-primary-foreground: oklch(0.24 0.035 70);
-  --sidebar-accent: oklch(0.935 0 0);
-  --sidebar-accent-foreground: oklch(0.2 0 0);
-  --sidebar-border: oklch(0.86 0 0);
-  --sidebar-ring: oklch(0.74 0.12 75);
+  --background: oklch(0.99 0.002 260);
+  --foreground: oklch(0.18 0.01 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.18 0.01 260);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.18 0.01 260);
+  --primary: oklch(0.62 0.17 135);
+  --primary-foreground: oklch(0.99 0.01 130);
+  --signal: oklch(0.6 0.17 135);
+  --secondary: oklch(0.96 0.004 260);
+  --secondary-foreground: oklch(0.18 0.01 260);
+  --muted: oklch(0.955 0.004 260);
+  --muted-foreground: oklch(0.5 0.012 260);
+  --accent: oklch(0.94 0.005 260);
+  --accent-foreground: oklch(0.18 0.01 260);
+  --destructive: oklch(0.55 0.2 25);
+  --border: oklch(0.18 0.01 260 / 10%);
+  --input: oklch(0.18 0.01 260 / 14%);
+  --ring: oklch(0.62 0.17 135);
+  --chart-1: oklch(0.7 0.17 135);
+  --chart-2: oklch(0.62 0.15 160);
+  --chart-3: oklch(0.56 0.12 190);
+  --chart-4: oklch(0.5 0.1 220);
+  --chart-5: oklch(0.44 0.08 250);
+  --sidebar: oklch(0.965 0.004 260);
+  --sidebar-foreground: oklch(0.18 0.01 260);
+  --sidebar-primary: oklch(0.62 0.17 135);
+  --sidebar-primary-foreground: oklch(0.99 0.01 130);
+  --sidebar-accent: oklch(0.18 0.01 260 / 6%);
+  --sidebar-accent-foreground: oklch(0.18 0.01 260);
+  --sidebar-border: oklch(0.18 0.01 260 / 8%);
+  --sidebar-ring: oklch(0.62 0.17 135);
 }
 
 .dark {
-  --background: oklch(0.2603 0 0);
-  --foreground: oklch(0.9249 0 0);
-  --card: oklch(0.3062 0.0014 17.235);
-  --card-foreground: oklch(0.9249 0 0);
-  --popover: oklch(0.3012 0 0);
-  --popover-foreground: oklch(0.9249 0 0);
-  --primary: oklch(0.7202 0.1524 65.686);
-  --primary-foreground: oklch(0.2009 0.0258 68.208);
-  --secondary: oklch(0.3407 0 0);
-  --secondary-foreground: oklch(0.9249 0 0);
+  /* The main panel; the sidebar is the darker canvas it floats on. */
+  --background: oklch(0.175 0.006 265);
+  --foreground: oklch(0.95 0.004 265);
+  --card: oklch(0.205 0.007 265);
+  --card-foreground: oklch(0.95 0.004 265);
+  --popover: oklch(0.215 0.008 265);
+  --popover-foreground: oklch(0.95 0.004 265);
+  --primary: oklch(0.89 0.18 128);
+  --primary-foreground: oklch(0.2 0.05 130);
+  --signal: oklch(0.89 0.18 128);
+  --secondary: oklch(0.24 0.008 265);
+  --secondary-foreground: oklch(0.95 0.004 265);
   /* Muted surfaces must sit above the background, or user bubbles and inline code vanish. */
-  --muted: oklch(0.32 0 0);
-  --muted-foreground: oklch(0.74 0 0);
-  --accent: oklch(0.3867 0 0);
-  --accent-foreground: oklch(0.9702 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
+  --muted: oklch(0.235 0.008 265);
+  --muted-foreground: oklch(0.69 0.012 265);
+  --accent: oklch(0.27 0.01 265);
+  --accent-foreground: oklch(0.97 0.004 265);
+  --destructive: oklch(0.7 0.19 22);
   /* Translucent white lines lift on any surface; dark lines read as grooves and disappear. */
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.6877 0.1117 70.854);
-  --chart-1: oklch(0.88 0.13 92);
-  --chart-2: oklch(0.81 0.145 82);
-  --chart-3: oklch(0.74 0.15 72);
-  --chart-4: oklch(0.66 0.14 64);
-  --chart-5: oklch(0.57 0.12 58);
-  --sidebar: oklch(0.2891 0 0);
-  --sidebar-foreground: oklch(0.9249 0 0);
-  --sidebar-primary: oklch(0.4748 0 0);
-  --sidebar-primary-foreground: oklch(0.9702 0 0);
-  --sidebar-accent: oklch(0.3407 0 0);
-  --sidebar-accent-foreground: oklch(0.9249 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.6334 0 0);
+  --border: oklch(1 0 0 / 8%);
+  --input: oklch(1 0 0 / 11%);
+  --ring: oklch(0.89 0.18 128 / 70%);
+  --chart-1: oklch(0.89 0.18 128);
+  --chart-2: oklch(0.8 0.15 160);
+  --chart-3: oklch(0.74 0.12 195);
+  --chart-4: oklch(0.68 0.11 230);
+  --chart-5: oklch(0.6 0.1 265);
+  --sidebar: oklch(0.142 0.005 265);
+  --sidebar-foreground: oklch(0.9 0.005 265);
+  --sidebar-primary: oklch(0.89 0.18 128);
+  --sidebar-primary-foreground: oklch(0.2 0.05 130);
+  --sidebar-accent: oklch(1 0 0 / 6%);
+  --sidebar-accent-foreground: oklch(0.97 0.004 265);
+  --sidebar-border: oklch(1 0 0 / 7%);
+  --sidebar-ring: oklch(0.89 0.18 128 / 70%);
 }
 
 @layer base {
@@ -133,7 +136,11 @@
     @apply h-full;
   }
   body {
-    @apply bg-background font-sans text-foreground antialiased;
+    @apply bg-sidebar font-sans text-foreground antialiased;
+    font-feature-settings: "ss01", "cv11";
+  }
+  ::selection {
+    background: color-mix(in oklch, var(--signal) 30%, transparent);
   }
   /* The kit's popups are popovers and dialogs in the top layer, drawn by their own parts: drop the browser's box. */
   :where([popover], dialog) {
@@ -160,4 +167,54 @@
 
 @utility scrollbar-gutter-stable {
   scrollbar-gutter: stable;
+}
+
+/* A small uppercase label in mono, for section names and metadata: the instrument-panel voice. */
+@utility label-mono {
+  font-family: var(--app-font-mono);
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* A faint dot grid that fades out from the top, behind empty and signed-out screens. */
+@utility bg-field {
+  background-image: radial-gradient(
+    circle at center,
+    color-mix(in oklch, var(--foreground) 9%, transparent) 1px,
+    transparent 1.5px
+  );
+  background-size: 22px 22px;
+  background-position: center top;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 40%, #000 10%, transparent 75%);
+}
+
+/* A soft glow in the signal colour, for the one element that is live. */
+@utility glow-signal {
+  box-shadow:
+    0 0 0 1px color-mix(in oklch, var(--signal) 35%, transparent),
+    0 0 24px -4px color-mix(in oklch, var(--signal) 45%, transparent);
+}
+
+@theme inline {
+  @keyframes signal-pulse {
+    0%,
+    100% {
+      opacity: 1;
+      scale: 1;
+    }
+    50% {
+      opacity: 0.45;
+      scale: 0.8;
+    }
+  }
+}
+
+@utility animate-signal {
+  animation: signal-pulse 1.6s ease-in-out infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
 }

@@ -28,6 +28,7 @@ import {
   Pencil,
   Plus,
   ScrollText,
+  User,
 } from "lucide";
 import { agentRoute, AppRoute } from "../routes.ts";
 import { AgentDialog } from "./AgentDialog.ts";
@@ -41,7 +42,7 @@ import { RoutinesPanel } from "./RoutinesPanel.ts";
 import { SkillsPanel } from "./SkillsPanel.ts";
 import { SystemPromptPanel } from "./SystemPromptPanel.ts";
 import { TasksPanel } from "./TasksPanel.ts";
-import { Button, Icon, menuItemClass, menuPopupClass, Spinner } from "./ui.ts";
+import { Button, Icon, menuItemClass, menuPopupClass } from "./ui.ts";
 
 const CHIEF_SUGGESTIONS = [
   "What can you and your team do for me?",
@@ -319,24 +320,54 @@ const StatusIndicator = WorkspaceDef.fragment((h, status: AgentStatus) =>
   status === "working"
     ? h.span
         .attr("title", "Working")
-        .class("ml-auto flex shrink-0 items-center")
-        .children(Spinner(h, "text-muted-foreground"), h.span.class("sr-only").children("Working"))
+        .class("ml-auto flex size-4 shrink-0 items-center justify-center")
+        .children(
+          h.span.class("size-1.5 rounded-full bg-signal animate-signal"),
+          h.span.class("sr-only").children("Working"),
+        )
     : status === "done"
       ? h.span
           .attr("title", "New reply")
           .class("ml-auto flex size-4 shrink-0 items-center justify-center")
           .children(
-            h.span.class("size-2 rounded-full bg-blue-500"),
+            h.span.class("size-1.5 rounded-full bg-signal shadow-[0_0_8px_var(--signal)]"),
             h.span.class("sr-only").children("New reply"),
           )
       : null,
 );
 
+/** Up to two letters for the account avatar. */
+const initialsOf = (name: string | null) =>
+  (name ?? "")
+    .split(/[\s@._-]+/)
+    .filter((word) => word.length > 0)
+    .slice(0, 2)
+    .map((word) => word[0])
+    .join("");
+
+/** The agent's live state beside its name: a small mono readout, with the dot pulsing while it works. */
+const AgentState = <M>(h: Html.H<M>, state: "ready" | "working" | "offline") =>
+  h.span
+    .attr("data-state", state)
+    .class(
+      "group/state hidden shrink-0 items-center gap-1.5 rounded-full border border-border px-2 py-0.5 label-mono text-[0.625rem] text-muted-foreground transition-colors duration-200 ease-out sm:inline-flex data-[state=working]:border-signal/25 data-[state=working]:text-signal",
+    )
+    .children(
+      h.span.class(
+        "size-1.5 rounded-full bg-muted-foreground/60 group-data-[state=ready]/state:bg-signal/70 group-data-[state=working]/state:bg-signal group-data-[state=working]/state:animate-signal group-data-[state=offline]/state:bg-destructive",
+      ),
+      state === "working" ? "Working" : state === "offline" ? "Reconnecting" : "Ready",
+    );
+
+const headerButtonClass =
+  "h-7 rounded-md px-2.5 text-[0.8125rem] font-normal text-muted-foreground hover:text-foreground dark:hover:bg-accent/70 aria-expanded:text-foreground";
+
 /** A header button's label, which narrow screens drop for the icon alone. */
 const Label = <M>(h: Html.H<M>, text: string) => h.span.class("hidden sm:inline").children(text);
 
+// The current agent gets a short signal-coloured bar at its leading edge, like a selected channel.
 const sidebarButtonClass =
-  "peer/menu-button flex w-full cursor-pointer items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm outline-hidden ring-sidebar-ring transition-[width,height,padding] hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium aria-[current=page]:text-sidebar-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate";
+  "peer/menu-button relative flex w-full cursor-pointer items-center gap-2.5 overflow-hidden rounded-lg px-2.5 py-2 text-left text-sm text-sidebar-foreground/75 outline-hidden ring-sidebar-ring transition-colors duration-150 ease-out before:absolute before:top-1/2 before:left-0 before:h-3.5 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-signal before:opacity-0 before:transition-opacity before:duration-150 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent disabled:pointer-events-none disabled:opacity-50 aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-accent-foreground aria-[current=page]:before:opacity-100 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:opacity-80 [&>span:last-child]:truncate";
 
 const AgentIcon = WorkspaceDef.fragment((h, agent: AgentSummary) =>
   Icon(h, AGENT_ICON_NODES[iconOf(agent)]),
@@ -353,35 +384,41 @@ const SidebarContent = WorkspaceDef.fragment(
     const { me } = h.props;
     return h.div.class("flex h-full w-full flex-col bg-sidebar text-sidebar-foreground").children(
       h.div
-        .class("flex flex-col gap-2 p-2")
+        .class("flex h-14 shrink-0 items-center gap-2.5 px-4")
         .children(
           h.div
-            .class("flex items-center gap-2 px-2 pt-1")
-            .children(
-              Icon(h, Bot, "size-4 text-muted-foreground"),
-              h.span.class("font-medium").children("pibot"),
-            ),
+            .class(
+              "flex size-7 items-center justify-center rounded-lg bg-signal text-primary-foreground shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_0_16px_-4px_var(--signal)]",
+            )
+            .children(Icon(h, Bot, "size-4")),
+          h.span.class("font-mono text-sm font-semibold tracking-tight").children("pibot"),
         ),
       h.div.class("flex min-h-0 flex-1 flex-col gap-2 overflow-auto").children(
-        h.div.class("relative flex w-full min-w-0 flex-col p-2").children(
+        h.div.class("relative flex w-full min-w-0 flex-col px-2 pb-2").children(
           h.div
             .class(
-              "flex h-8 shrink-0 items-center rounded-md px-2 text-xs font-medium text-sidebar-foreground/70",
+              "flex h-8 shrink-0 items-center gap-2 px-2.5 label-mono text-sidebar-foreground/55",
             )
-            .children("Agents"),
+            .children(
+              "Agents",
+              agents !== undefined &&
+                h.span
+                  .class("tabular-nums text-sidebar-foreground/40")
+                  .children(String(agents.length)),
+            ),
           h.button
             .attrs({ type: "button", title: "New agent" })
             .class(
-              "absolute top-3.5 right-3 flex aspect-square w-5 cursor-pointer items-center justify-center rounded-md p-0 text-sidebar-foreground outline-hidden ring-sidebar-ring transition-transform hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0",
+              "absolute top-1 right-3 flex size-6 cursor-pointer items-center justify-center rounded-md p-0 text-sidebar-foreground/60 outline-hidden ring-sidebar-ring transition-[color,background-color,scale] duration-150 ease-out hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:scale-[0.94] [&>svg]:size-4 [&>svg]:shrink-0",
             )
             .on("click", WorkspaceMessage.ClickedPanel({ panel: "create" }))
             .children(Icon(h, Plus), h.span.class("sr-only").children("New agent")),
-          h.ul.class("flex w-full min-w-0 flex-col gap-0 text-sm").children(
+          h.ul.class("flex w-full min-w-0 flex-col gap-0.5 text-sm").children(
             agents === undefined
               ? [0, 1, 2].map((index) =>
                   h.li
                     .key(String(index))
-                    .class("flex h-8 items-center gap-2 rounded-md px-2")
+                    .class("flex h-9 items-center gap-2.5 rounded-lg px-2.5")
                     .children(
                       h.div.class("size-4 animate-pulse rounded-md bg-muted"),
                       h.div
@@ -402,7 +439,7 @@ const SidebarContent = WorkspaceDef.fragment(
                           title: agent.description || undefined,
                           "aria-current": agent.id === activeId ? "page" : undefined,
                         })
-                        .class(sidebarButtonClass, "h-8")
+                        .class(sidebarButtonClass, "h-9")
                         .on("click", WorkspaceMessage.ClickedAgentLink())
                         .children(
                           AgentIcon(h, agent),
@@ -414,7 +451,7 @@ const SidebarContent = WorkspaceDef.fragment(
           ),
         ),
       ),
-      h.div.class("flex flex-col gap-2 p-2").children(
+      h.div.class("flex flex-col gap-0.5 p-2").children(
         h.button
           .attr("type", "button")
           .class(sidebarButtonClass, "h-8")
@@ -450,19 +487,27 @@ const SidebarContent = WorkspaceDef.fragment(
             h.div.class("contents").children(
               accountMenu
                 .trigger({ element: h.button.attr("type", "button") })
-                .class(sidebarButtonClass, "h-12")
+                .class(sidebarButtonClass, "mt-1 h-12 text-sidebar-foreground")
                 .children(
+                  h.span
+                    .attr("aria-hidden", "true")
+                    .class(
+                      "flex size-7 shrink-0 items-center justify-center rounded-full border border-sidebar-border bg-sidebar-accent font-mono text-[0.6875rem] font-medium uppercase",
+                    )
+                    .children(initialsOf(me.name ?? me.email) || Icon(h, User, "size-3.5")),
                   h.div
-                    .class("flex min-w-0 flex-col text-left")
+                    .class("flex min-w-0 flex-col text-left leading-tight")
                     .children(
                       h.span
-                        .class("truncate font-medium")
+                        .class("truncate text-[0.8125rem] font-medium")
                         .children(me.name ?? me.email ?? "Signed in"),
                       me.name !== null &&
                         me.email !== null &&
-                        h.span.class("truncate text-xs text-muted-foreground").children(me.email),
+                        h.span
+                          .class("truncate font-mono text-[0.6875rem] text-muted-foreground")
+                          .children(me.email),
                     ),
-                  Icon(h, ChevronsUpDown, "ml-auto"),
+                  Icon(h, ChevronsUpDown, "ml-auto opacity-50"),
                 ),
               accountMenu
                 .positioner(h.div.class("z-50 outline-none"))
@@ -629,12 +674,12 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
       Settled: () => WorkspaceMessage.SettledPanel(),
     };
 
-    return h.div.class("flex min-h-svh w-full").children(
+    return h.div.class("flex min-h-svh w-full bg-sidebar").children(
       // No animation: Ctrl+B toggles it, and a frequent keyboard action should feel instant.
       !model.mobile &&
         model.sidebarOpen &&
         h.aside
-          .class("sticky top-0 h-svh w-64 shrink-0 overflow-hidden border-r border-sidebar-border")
+          .class("sticky top-0 h-svh w-64 shrink-0 overflow-hidden")
           .children(SidebarContent(h, model, agents, activeId, statusOf)),
       model.mobile &&
         Dialog(h, {
@@ -654,13 +699,13 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
                   ?.children(
                     dialog.backdrop(
                       h.div.class(
-                        "fixed inset-0 z-50 bg-black/10 transition-opacity duration-200 ease-out data-ending-style:duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0",
+                        "fixed inset-0 z-50 bg-black/50 transition-opacity duration-200 ease-out data-ending-style:duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0 supports-backdrop-filter:backdrop-blur-xs",
                       ),
                     ),
                     dialog
                       .popup(
                         h.div.class(
-                          "fixed inset-y-0 left-0 z-50 flex h-full w-72 flex-col border-r outline-none transition-[translate] duration-300 ease-drawer data-ending-style:duration-200 data-ending-style:ease-out data-starting-style:-translate-x-full data-ending-style:-translate-x-full",
+                          "fixed inset-y-0 left-0 z-50 flex h-full w-72 flex-col border-r border-sidebar-border outline-none transition-[translate] duration-300 ease-drawer data-ending-style:duration-200 data-ending-style:ease-out data-starting-style:-translate-x-full data-ending-style:-translate-x-full",
                         ),
                       )
                       .children(
@@ -671,107 +716,138 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
               ),
         }),
 
-      h.main.class("relative flex h-dvh w-full min-w-0 flex-1 flex-col bg-background").children(
-        agent !== undefined &&
-          h.header.class("flex items-center justify-between gap-4 border-b px-4 py-3").children(
-            h.div
-              .class("flex min-w-0 items-center gap-2")
+      h.main
+        .class(
+          "relative flex w-full min-w-0 flex-1 flex-col overflow-hidden bg-background",
+          model.mobile && "h-dvh",
+          !model.mobile &&
+            "sticky top-2 my-2 mr-2 h-[calc(100dvh-1rem)] rounded-xl border border-border shadow-[0_1px_0_rgb(255_255_255/0.04)_inset,0_12px_40px_-12px_rgb(0_0_0/0.5)]",
+          !model.mobile && !model.sidebarOpen && "ml-2",
+        )
+        .children(
+          agent !== undefined &&
+            h.header
+              .class("flex h-14 shrink-0 items-center justify-between gap-4 border-b px-3")
               .children(
-                Button(h, "ghost", "icon-sm")
-                  .attr("title", "Toggle sidebar (Ctrl+B)")
-                  .on("click", WorkspaceMessage.ClickedSidebarToggle())
-                  .children(Icon(h, PanelLeft), h.span.class("sr-only").children("Toggle sidebar")),
-                h.span
-                  .class("flex shrink-0 text-muted-foreground [&_svg]:size-4")
-                  .children(AgentIcon(h, agent)),
-                h.span.class("truncate font-medium").children(agent.name),
+                h.div
+                  .class("flex min-w-0 items-center gap-2.5")
+                  .children(
+                    Button(h, "ghost", "icon-sm")
+                      .attr("title", "Toggle sidebar (Ctrl+B)")
+                      .on("click", WorkspaceMessage.ClickedSidebarToggle())
+                      .children(
+                        Icon(h, PanelLeft),
+                        h.span.class("sr-only").children("Toggle sidebar"),
+                      ),
+                    h.span.class("h-4 w-px shrink-0 bg-border"),
+                    h.span
+                      .class("flex shrink-0 text-muted-foreground [&_svg]:size-4")
+                      .children(AgentIcon(h, agent)),
+                    h.span.class("truncate text-sm font-medium").children(agent.name),
+                    AgentState(
+                      h,
+                      live === undefined || live.connected
+                        ? agent.working
+                          ? "working"
+                          : "ready"
+                        : "offline",
+                    ),
+                  ),
+                h.div
+                  .class(
+                    "flex shrink-0 items-center gap-0.5 rounded-lg border border-border bg-card/60 p-0.5 shadow-[inset_0_1px_0_rgb(255_255_255/0.03)]",
+                  )
+                  .children(
+                    Button(h, "ghost", "sm")
+                      .class(headerButtonClass)
+                      .attr("aria-label", "Skills")
+                      .on("click", WorkspaceMessage.ClickedPanel({ panel: "skills" }))
+                      .children(
+                        Icon(h, BookOpen),
+                        Label(h, "Skills"),
+                        skillCount > 0 &&
+                          h.span
+                            .class("font-mono text-[0.6875rem] text-muted-foreground tabular-nums")
+                            .children(String(skillCount)),
+                      ),
+                    Button(h, "ghost", "sm")
+                      .class(headerButtonClass)
+                      .attr("aria-label", "Routines")
+                      .on("click", WorkspaceMessage.ClickedPanel({ panel: "routines" }))
+                      .children(
+                        Icon(h, AlarmClock),
+                        Label(h, "Routines"),
+                        routineCount > 0 &&
+                          h.span
+                            .class("font-mono text-[0.6875rem] text-muted-foreground tabular-nums")
+                            .children(String(routineCount)),
+                      ),
+                    view?.systemPrompt != null &&
+                      Button(h, "ghost", "sm")
+                        .class(headerButtonClass)
+                        .attr("aria-label", "System prompt")
+                        .on("click", WorkspaceMessage.ClickedPanel({ panel: "prompt" }))
+                        .children(Icon(h, ScrollText), Label(h, "System prompt")),
+                    Button(h, "ghost", "sm")
+                      .class(headerButtonClass)
+                      .attr("aria-label", "Edit")
+                      .on("click", WorkspaceMessage.ClickedPanel({ panel: "edit" }))
+                      .children(Icon(h, Pencil), Label(h, "Edit")),
+                  ),
               ),
-            h.div.class("flex shrink-0 items-center gap-1 sm:gap-2").children(
-              live !== undefined &&
-                !live.connected &&
-                h.span.class("self-end text-xs text-muted-foreground").children("Reconnecting…"),
-              Button(h, "outline", "sm")
-                .attr("aria-label", "Skills")
-                .on("click", WorkspaceMessage.ClickedPanel({ panel: "skills" }))
-                .children(
-                  Icon(h, BookOpen),
-                  Label(h, "Skills"),
-                  skillCount > 0 &&
-                    h.span.class("text-muted-foreground").children(String(skillCount)),
-                ),
-              Button(h, "outline", "sm")
-                .attr("aria-label", "Routines")
-                .on("click", WorkspaceMessage.ClickedPanel({ panel: "routines" }))
-                .children(
-                  Icon(h, AlarmClock),
-                  Label(h, "Routines"),
-                  routineCount > 0 &&
-                    h.span.class("text-muted-foreground").children(String(routineCount)),
-                ),
-              view?.systemPrompt != null &&
-                Button(h, "outline", "sm")
-                  .attr("aria-label", "System prompt")
-                  .on("click", WorkspaceMessage.ClickedPanel({ panel: "prompt" }))
-                  .children(Icon(h, ScrollText), Label(h, "System prompt")),
-              Button(h, "outline", "sm")
-                .attr("aria-label", "Edit")
-                .on("click", WorkspaceMessage.ClickedPanel({ panel: "edit" }))
-                .children(Icon(h, Pencil), Label(h, "Edit")),
-            ),
-          ),
-        agent !== undefined &&
-          Chat(h, {
-            key: String(agent.id),
-            props: {
-              transcript,
-              pending,
-              loading: live === undefined || live.view === null,
-              icon: iconOf(agent),
-              empty: chief
-                ? {
-                    title: "Your Chief of Staff",
-                    description:
-                      "Tell it what you need. It answers, hands work to the right agent, and builds your team as you go.",
-                  }
-                : {
-                    title: agent.name,
-                    description: agent.description || "A specialist on your team.",
-                  },
-              suggestions: chief ? CHIEF_SUGGESTIONS : [],
-              placeholder: `Message ${agent.name}…`,
-              artifacts,
-            },
-            onEmit: {
-              RequestedSend: ({ text }) => WorkspaceMessage.RequestedSendChat({ text }),
-              RequestedStop: () => WorkspaceMessage.RequestedStopChat(),
-              RequestedOpenArtifact: ({ artifact }) =>
-                WorkspaceMessage.RequestedOpenChatArtifact({ artifact }),
-            },
-            slots: {
-              composer:
-                catalog !== undefined && choice !== undefined
-                  ? h.div.class("flex items-center gap-2").children(
-                      ModelSelector(h, {
-                        models: catalog.models,
-                        value: choice,
-                        modelMenuOpen: model.modelMenu,
-                        levelMenuOpen: model.levelMenu,
-                        onModelMenu: (open) => WorkspaceMessage.ToggledModelMenu({ open }),
-                        onLevelMenu: (open) => WorkspaceMessage.ToggledLevelMenu({ open }),
-                        onChange: (choice) => WorkspaceMessage.PickedModelChoice({ choice }),
-                      }),
-                    )
-                  : null,
-            },
-          }),
-        model.error !== null &&
-          h.div
-            .attr("role", "alert")
-            .class(
-              "fixed inset-x-0 bottom-28 mx-auto w-fit rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive",
-            )
-            .children(model.error),
-      ),
+          agent !== undefined &&
+            Chat(h, {
+              key: String(agent.id),
+              props: {
+                transcript,
+                pending,
+                loading: live === undefined || live.view === null,
+                icon: iconOf(agent),
+                empty: chief
+                  ? {
+                      title: "Your Chief of Staff",
+                      description:
+                        "Tell it what you need. It answers, hands work to the right agent, and builds your team as you go.",
+                    }
+                  : {
+                      title: agent.name,
+                      description: agent.description || "A specialist on your team.",
+                    },
+                suggestions: chief ? CHIEF_SUGGESTIONS : [],
+                placeholder: `Message ${agent.name}…`,
+                artifacts,
+              },
+              onEmit: {
+                RequestedSend: ({ text }) => WorkspaceMessage.RequestedSendChat({ text }),
+                RequestedStop: () => WorkspaceMessage.RequestedStopChat(),
+                RequestedOpenArtifact: ({ artifact }) =>
+                  WorkspaceMessage.RequestedOpenChatArtifact({ artifact }),
+              },
+              slots: {
+                composer:
+                  catalog !== undefined && choice !== undefined
+                    ? h.div.class("flex items-center gap-2").children(
+                        ModelSelector(h, {
+                          models: catalog.models,
+                          value: choice,
+                          modelMenuOpen: model.modelMenu,
+                          levelMenuOpen: model.levelMenu,
+                          onModelMenu: (open) => WorkspaceMessage.ToggledModelMenu({ open }),
+                          onLevelMenu: (open) => WorkspaceMessage.ToggledLevelMenu({ open }),
+                          onChange: (choice) => WorkspaceMessage.PickedModelChoice({ choice }),
+                        }),
+                      )
+                    : null,
+              },
+            }),
+          model.error !== null &&
+            h.div
+              .attr("role", "alert")
+              .class(
+                "absolute inset-x-0 bottom-32 z-10 mx-auto w-fit max-w-[calc(100%-2rem)] rounded-lg border border-destructive/25 bg-popover px-3 py-2 text-sm text-destructive shadow-lg shadow-black/20",
+              )
+              .children(model.error),
+        ),
 
       (model.panel === "create" || (model.panel === "edit" && agent !== undefined)) &&
         AgentDialog(h, {

@@ -43,9 +43,10 @@ const buttonBase =
   "group/button inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[scale,background-color,color,border-color,box-shadow] duration-150 ease-out outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
 
 const buttonVariants: Record<ButtonVariant, string> = {
-  default: "bg-primary text-primary-foreground hover:bg-primary/80",
+  default:
+    "bg-primary text-primary-foreground shadow-[inset_0_1px_0_rgb(255_255_255/0.3)] hover:bg-primary/88",
   outline:
-    "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
+    "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/15 dark:hover:bg-input/35",
   secondary:
     "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
   ghost:
@@ -87,7 +88,7 @@ export const selectClass =
 
 /** A popup menu's panel and its items, shared by the account menu and the model menus. */
 export const menuPopupClass =
-  "z-50 max-h-(--available-height) min-w-32 overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-none origin-(--transform-origin) transition-[opacity,scale] duration-150 ease-out data-ending-style:duration-100 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0";
+  "z-50 max-h-(--available-height) min-w-32 overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-1 text-popover-foreground shadow-xl shadow-black/25 ring-1 ring-foreground/10 outline-none origin-(--transform-origin) transition-[opacity,scale] duration-150 ease-out data-ending-style:duration-100 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0";
 
 export const menuItemClass =
   "relative flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
@@ -101,18 +102,28 @@ export const Empty = <M, C extends View.Children<M>>(
 ) =>
   h.div
     .class(
-      "flex h-full w-full min-w-0 flex-1 flex-col items-center justify-center gap-4 rounded-xl p-6 text-center text-balance",
+      "relative isolate flex h-full w-full min-w-0 flex-1 flex-col items-center justify-center gap-4 rounded-xl p-6 text-center text-balance",
     )
     .children(
       h.div
-        .class("flex max-w-sm flex-col items-center gap-2")
+        .attr("aria-hidden", "true")
+        .class("pointer-events-none absolute inset-0 -z-20 bg-field"),
+      h.div
+        .class("relative isolate flex max-w-sm flex-col items-center gap-2")
         .children(
           h.div
             .class(
-              "mb-2 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground [&_svg:not([class*='size-'])]:size-4",
+              "relative mb-3 flex size-11 shrink-0 items-center justify-center rounded-xl border border-border bg-card text-foreground shadow-[inset_0_1px_0_rgb(255_255_255/0.06)] [&_svg:not([class*='size-'])]:size-5",
             )
-            .children(options.icon),
-          h.div.class("text-sm font-medium tracking-tight").children(options.title),
+            .children(
+              h.span
+                .attr("aria-hidden", "true")
+                .class(
+                  "absolute -inset-6 -z-10 rounded-full bg-signal/10 blur-2xl dark:bg-signal/8",
+                ),
+              options.icon,
+            ),
+          h.div.class("text-lg font-medium tracking-tight text-foreground").children(options.title),
           h.div.class("text-sm/relaxed text-muted-foreground").children(options.description),
         ),
     );
