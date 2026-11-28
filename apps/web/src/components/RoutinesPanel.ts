@@ -421,13 +421,11 @@ export const RoutinesPanelNoDeps = Html.component({
     RequestedCloseSheet: ($) => $.emit(RoutinesPanelEvents.RequestedClose()),
     SettledSheet: ($) => $.emit(RoutinesPanelEvents.Settled()),
   },
-  // How often the open panel refreshes, so run results show up without reopening it.
+  // The open panel refreshes at once, since the workspace's copy can predate a routine an agent just set up, and then
+  // every few seconds, so run results show up without reopening it.
   subscriptions: () => [
     Subscription.make("refresh", null, () =>
-      Stream.tick("5 seconds").pipe(
-        Stream.drop(1),
-        Stream.map(() => RoutinesPanelMessage.Ticked()),
-      ),
+      Stream.tick("5 seconds").pipe(Stream.map(() => RoutinesPanelMessage.Ticked())),
     ),
   ],
   view: (h, model) => {

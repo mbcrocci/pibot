@@ -1,4 +1,12 @@
-import { type AgentSummary, iconOf, Me, ModelChoice, TasksTag, WorkspaceInfo } from "#domain/Api";
+import {
+  type AgentSummary,
+  iconOf,
+  Me,
+  ModelChoice,
+  RoutinesTag,
+  TasksTag,
+  WorkspaceInfo,
+} from "#domain/Api";
 import { ArtifactRef, taskArtifacts } from "#domain/ArtifactRef";
 import type { AgentDoc } from "#domain/Transcript";
 import { emptyTranscript } from "#domain/Transcript";
@@ -146,9 +154,12 @@ class OpenWorkspace extends Command.Service<OpenWorkspace>()("workspace/OpenWork
   );
 }
 
-/** Fetches the tasks again, so chat links to artifacts saved in other conversations. */
-class RefreshTasks extends Command.Service<RefreshTasks>()("workspace/RefreshTasks", {
-  invalidates: () => [TasksTag],
+/**
+ * Fetches what agents change from their conversations again: the tasks, so chat links to artifacts saved in other
+ * conversations, and the routines, so one an agent set up shows without a reload.
+ */
+class RefreshAgentWork extends Command.Service<RefreshAgentWork>()("workspace/RefreshAgentWork", {
+  invalidates: () => [TasksTag, RoutinesTag],
   mode: "switch",
 }) {
   static readonly layer = this.toLayer(() => Effect.void);
@@ -702,7 +713,7 @@ export const WorkspaceNoDeps = WorkspaceDef.make({
     }).run(LoadSeen.make(), RememberWorkspace.make({ id: $.props.workspace.id })),
   update: {
     // An agent started or finished work, which may have saved artifacts.
-    ChangedAgents: ($) => $.combine(noteSeen, ($) => $.run(RefreshTasks.make())),
+    ChangedAgents: ($) => $.combine(noteSeen, ($) => $.run(RefreshAgentWork.make())),
     ChangedAgentView: ($) => {
       const live = $.queries.live;
       const stored = AsyncResult.isSuccess(live) ? storedChoiceOf(live.value.view?.doc) : undefined;
@@ -1121,7 +1132,7 @@ export const Workspace = WorkspaceNoDeps.pipe(
       ListSkills.layer,
       ListRoutines.layer,
       ListTasks.layer,
-      RefreshTasks.layer,
+      RefreshAgentWork.layer,
     ).pipe(Layer.provide([Api.layer, Browser.layer])),
   ),
 );
