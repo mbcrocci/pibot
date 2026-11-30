@@ -54,3 +54,28 @@ cargo run -- --scene chat --tree                   # the element tree as JSON
 Rune is pinned to a `dev` revision. Its `[patch.crates-io]` entries must use the same `rev`, and live in this crate's
 `Cargo.toml` because the crate is its own Cargo workspace. When bumping, copy the patch list from Rune's root
 `Cargo.toml` at the new revision.
+
+## Downloads
+
+Get the archive for your platform from [GitHub Releases](https://github.com/mbcrocci/pibot/releases).
+
+| Platform | Archive | Launch |
+| --- | --- | --- |
+| macOS, Apple silicon | `pibot-macos-arm64.zip` | Open `pibot.app` |
+| macOS, Intel | `pibot-macos-x64.zip` | Open `pibot.app` |
+| Linux x86-64, built on Ubuntu 24.04 | `pibot-linux-x64.tar.gz` | Run `./pibot/pibot` |
+| Windows x64 | `pibot-windows-x64.zip` | Open `pibot.exe` |
+
+Extract the archive before launching. The macOS app uses ad hoc signing and has no Apple notarization. Windows builds are unsigned.
+On Linux, Rune needs a desktop session, a Vulkan driver, and `libxkbcommon`.
+
+The app connects to a separate pibot server at `http://localhost:8787` by default. To use another server,
+set `PIBOT_SERVER` when launching the executable. On macOS, the executable is inside the app at
+`pibot.app/Contents/MacOS/pibot`. In PowerShell, set the variable with
+`$env:PIBOT_SERVER = 'https://your-server.example'` before running `.\pibot.exe` from the extracted folder.
+
+## Cutting a desktop release
+
+Push a tag such as `desktop-v0.1.0` on the commit to release. GitHub Actions builds and tests each platform,
+then creates a draft GitHub release with the archives and a `SHA256SUMS` file. Review the draft there before publishing it.
+Run the Desktop release workflow manually to build downloadable Actions artifacts without creating a release.
