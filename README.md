@@ -8,10 +8,11 @@ to the other agents, and creates new specialists as the person needs them.
 
 A [Vite+](https://viteplus.dev) monorepo:
 
-| Package                      | What it is                                                                                                      |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| [`apps/server`](apps/server) | Node + Hono backend: sign-in, the app database, and each person's pi-durable `Harness` (port 8787)              |
-| [`apps/web`](apps/web)       | [`@effect/ui`](https://github.com/Effect-TS/ui) client (port 3000); proxies `/api` to the server in development |
+| Package                        | What it is                                                                                                      |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| [`apps/server`](apps/server)   | Node + Hono backend: sign-in, the app database, and each person's pi-durable `Harness` (port 8787)              |
+| [`apps/web`](apps/web)         | [`@effect/ui`](https://github.com/Effect-TS/ui) client (port 3000); proxies `/api` to the server in development |
+| [`apps/desktop`](apps/desktop) | Native desktop client in Rust on [Rune](https://github.com/anomalyco/rune): sign-in, workspaces, the team, chat |
 
 ## Getting started
 
@@ -27,6 +28,7 @@ Other commands:
 ```sh
 vp run dev:server   # backend only
 vp run dev:web      # web client only
+vp run dev:desktop  # server + desktop client (needs Rust; PIBOT_SERVER points it elsewhere)
 vp check            # format, lint, type check
 vp run -r test      # tests
 vp run -r build     # production builds
@@ -74,6 +76,13 @@ vp run -r build     # production builds
   than waiting for each other. Tasks can link to memory pages, have subtasks and dependencies, and require review.
   Drafts stay with the task as artifacts; once a task is done, artifacts can be promoted to memory pages. The Tasks
   board shows blocked work and tasks awaiting the person's review under **Needs you**.
+- **The web** ([`web.ts`](apps/server/src/web.ts)): every agent gets the `web` extension. `web_search` asks the first
+  available search provider and returns its answer with the pages it cites; the only provider so far is OpenAI's hosted
+  `web_search` tool, one model call on the workspace's default model and the person's ChatGPT credential. Another
+  provider, such as a search API with its own key, implements `WebSearchProvider` and joins the list in
+  [`workspace.ts`](apps/server/src/workspace.ts). `web_fetch` reads a public http(s) page itself, as text with
+  `[text](url)` links, 20,000 characters at a time; it follows up to five redirects and refuses this machine, private
+  networks, and link-local addresses at every hop. Agents are told that what the web says is an outside source.
 - **Connectors** ([`connectors.ts`](apps/server/src/connectors.ts)): outside services the person adds under
   Connectors: an **MCP server** (OAuth sign-in, a secret header, or no auth; the **Meta Ads** preset is Meta's hosted
   Ads MCP), an **HTTP API** under one base URL with secret headers (`<slug>__get`, `<slug>__request`), or **inbound
@@ -164,5 +173,7 @@ Everything after sign-in needs the session cookie. The routes from `/api/models`
 - A routine's answer stays in its agent's conversation; nothing notifies the person yet.
 - Agents reach outside services only through the connectors the person grants them. Write tools rely on the agent
   asking the person first; the server does not enforce approval prompts yet.
+- `web_fetch` checks a host's addresses before connecting, so a host that resolves differently a moment later (DNS
+  rebinding) could still reach a private address. It reads HTML and other text only, not PDFs or images.
 - The Meta Ads connector needs `META_APP_ID` (a Meta app with the ads MCP use case), with pibot's callback,
   `PUBLIC_URL/api/connectors/oauth/callback`, among the app's redirect URIs.

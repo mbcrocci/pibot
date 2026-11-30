@@ -1,0 +1,4 @@
+# Rune's toolchain at the pinned rev.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]

@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "ready": "vp check && vp run -r test && vp run -r build",
-    "dev": "vp run -r --parallel --log labeled dev",
+    "dev": "vp run -F @pibot/server -F @pibot/web --parallel --log labeled dev",
     "dev:web": "vp run @pibot/web#dev",
-    "dev:server": "vp run @pibot/server#dev"
+    "dev:server": "vp run @pibot/server#dev",
+    "dev:desktop": "vp run -F @pibot/server -F @pibot/desktop --parallel --log labeled dev"
   },
   "devDependencies": {
     "vite-plus": "catalog:"

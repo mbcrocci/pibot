@@ -34,3 +34,6 @@ dist-ssr
 
 # App and pi-durable databases
 apps/server/data
+
+# Rust build output (apps/desktop)
+apps/desktop/target

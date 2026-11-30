@@ -80,6 +80,7 @@ test("a new workspace starts with only the Chief of Staff, once", async () => {
     "routines",
     "memory",
     "tasks",
+    "web",
   ]);
   expect(agent.tools.map((tool) => tool.name)).toEqual([
     "list_agents",
@@ -108,6 +109,8 @@ test("a new workspace starts with only the Chief of Staff, once", async () => {
     "save_artifact",
     "read_artifact",
     "promote_artifact",
+    "web_search",
+    "web_fetch",
   ]);
 
   await open.close();
@@ -160,6 +163,7 @@ test("the Chief of Staff creates a specialist and gets its answer back", async (
     "routines",
     "memory",
     "tasks",
+    "web",
   ]);
   const { messages, entries } = await conversation.context(BACKGROUND_CONTEXT);
   const system = messages.find((message) => message.role === "system");

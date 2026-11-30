@@ -31,6 +31,7 @@ import { SkillStore, skillsExtension } from "./skills.ts";
 import { TaskBoard, tasksExtension } from "./tasks.ts";
 import { type AgentProfile, CHIEF_NAME, createTeam, type Team } from "./team.ts";
 import type { Vault } from "./vault.ts";
+import { openaiWebSearch, type WebSearchProvider, webExtension } from "./web.ts";
 
 /** What a workspace needs for connectors; shared by every workspace of the server. */
 export type ConnectorSetup = {
@@ -120,6 +121,8 @@ export class Workspace {
     selectable?: readonly ModelRef[];
     connectors?: ConnectorSetup;
     onReport?: (error: unknown) => void;
+    /** Where `web_search` searches, the first available one; by default OpenAI's search on the default model. */
+    webSearch?: readonly WebSearchProvider[];
     /** The clock routines fire by; tests set it. */
     now?: () => number;
     context?: Context;
@@ -152,11 +155,14 @@ export class Workspace {
     const memoryTools = memoryExtension((read, ctx) => roster(read, ctx));
     const tasks = new TaskBoard({ agents: (read, ctx) => roster(read, ctx) });
     const tasksTools = tasksExtension(tasks);
+    const webTools = webExtension({
+      providers: options.webSearch ?? [openaiWebSearch({ modelId: defaultModel.modelId })],
+    });
     const team = createTeam({
       storage,
       models,
       selectable,
-      shared: [skillsTools, routinesTools, memoryTools, tasksTools],
+      shared: [skillsTools, routinesTools, memoryTools, tasksTools, webTools],
       ...(connectors === undefined
         ? {}
         : {
@@ -185,13 +191,16 @@ export class Workspace {
     registry.install(routinesTools);
     registry.install(memoryTools);
     registry.install(tasksTools);
+    registry.install(webTools);
     harness = await Harness.open(
       storage,
       {
         models,
         registry,
         // Agents select their extensions explicitly; anything else starts with only the team.
-        settings: { extensions: [team.team, skillsTools, routinesTools, memoryTools, tasksTools] },
+        settings: {
+          extensions: [team.team, skillsTools, routinesTools, memoryTools, tasksTools, webTools],
+        },
         ...(options.onReport ? { onReport: options.onReport } : {}),
       },
       context,

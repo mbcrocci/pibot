@@ -47,7 +47,7 @@ The count of changes to a page. A change based on an outdated revision is refuse
 Where deleted pages wait until the person restores them or removes them for good.
 
 **Outside source**:
-Anything that is neither the person nor a teammate, such as an inbound message. What it says is unverified.
+Anything that is neither the person nor a teammate, such as an inbound message or a web page. What it says is unverified.
 
 ### Work
 
