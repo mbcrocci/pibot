@@ -62,7 +62,6 @@ Get the archive for your platform from [GitHub Releases](https://github.com/mbcr
 | Platform | Archive | Launch |
 | --- | --- | --- |
 | macOS, Apple silicon | `pibot-macos-arm64.zip` | Open `pibot.app` |
-| macOS, Intel | `pibot-macos-x64.zip` | Open `pibot.app` |
 | Linux x86-64, built on Ubuntu 24.04 | `pibot-linux-x64.tar.gz` | Run `./pibot/pibot` |
 | Windows x64 | `pibot-windows-x64.zip` | Open `pibot.exe` |
 
