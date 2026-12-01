@@ -31,6 +31,7 @@ fn keychain_service(server: &str) -> String {
 pub fn start(s: &mut State) {
     s.screen = Screen::Starting;
     let (handle, server) = (s.handle.clone(), s.server.clone());
+    let note = s.server_note.clone();
     spawn(move || {
         let service = keychain_service(&server);
         let token = Credentials::system()
@@ -55,7 +56,10 @@ pub fn start(s: &mut State) {
                     return handle.update(|s, _| s.screen = Screen::SignedOut { error: None });
                 }
                 Err(error) => {
-                    let message = format!("Waiting for the server at {server}…\n{error}");
+                    let mut message = format!("Waiting for the server at {server}…\n{error}");
+                    if let Some(note) = &note {
+                        message = format!("{message}\n{note}");
+                    }
                     handle.update(move |s, _| s.screen = Screen::Unreachable(message));
                     std::thread::sleep(RETRY);
                 }

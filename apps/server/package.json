@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "node --watch --env-file-if-exists=.env src/index.ts",
-    "build": "vp pack",
+    "build": "vp pack -F server",
+    "build:exe": "vp pack -F exe",
     "start": "node --env-file-if-exists=.env dist/index.mjs",
     "test": "vp test"
   },

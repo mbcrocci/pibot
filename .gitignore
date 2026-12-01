@@ -35,5 +35,9 @@ dist-ssr
 # App and pi-durable databases
 apps/server/data
 
+# The server's standalone executable (vp run build:exe)
+apps/server/build
+apps/server/dist-exe
+
 # Rust build output (apps/desktop)
 apps/desktop/target

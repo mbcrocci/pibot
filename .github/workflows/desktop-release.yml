@@ -48,6 +48,16 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install
 
+      # The app bundles the server as a Node single executable (needs Node 25.7+), built on each runner for its platform.
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version: "26"
+          cache: true
+
+      - name: Build the server executable
+        working-directory: apps/server
+        run: vp run build:exe
+
       - name: Build and test
         run: |
           cargo build --release --locked
@@ -60,6 +70,7 @@ jobs:
           cp packaging/Info.plist target/package/pibot.app/Contents/
           cp LICENSE-lucide target/package/pibot.app/Contents/Resources/
           install -m 755 target/release/pibot target/package/pibot.app/Contents/MacOS/pibot
+          install -m 755 ../server/build/pibot-server target/package/pibot.app/Contents/MacOS/pibot-server
           plutil -lint target/package/pibot.app/Contents/Info.plist
           codesign --force --sign - target/package/pibot.app
           codesign --verify target/package/pibot.app
@@ -70,6 +81,7 @@ jobs:
         run: |
           mkdir -p target/package/pibot dist
           install -m 755 target/release/pibot target/package/pibot/pibot
+          install -m 755 ../server/build/pibot-server target/package/pibot/pibot-server
           cp LICENSE-lucide target/package/pibot/
           tar -czf "dist/$ARCHIVE" -C target/package pibot
 
@@ -78,7 +90,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path target/package/pibot, dist
-          Copy-Item target/release/pibot.exe, LICENSE-lucide target/package/pibot/
+          Copy-Item target/release/pibot.exe, ../server/build/pibot-server.exe, LICENSE-lucide target/package/pibot/
           Compress-Archive -Path target/package/pibot -DestinationPath "dist/$env:ARCHIVE"
 
       - uses: actions/upload-artifact@v4
@@ -108,5 +120,5 @@ jobs:
         run: |
           (cd dist && sha256sum pibot-* > SHA256SUMS)
           gh release create --verify-tag --draft --title "pibot desktop ${TAG#desktop-}" \
-            --notes "Download and extract the archive for your platform. The desktop app requires a running pibot server. See the [desktop README](https://github.com/$GH_REPO/blob/$TAG/apps/desktop/README.md#downloads) for launch instructions." \
+            --notes "Download and extract the archive for your platform. The app starts the pibot server it bundles. See the [desktop README](https://github.com/$GH_REPO/blob/$TAG/apps/desktop/README.md#downloads) for launch instructions." \
             -- "$TAG" dist/*

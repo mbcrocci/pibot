@@ -56,7 +56,10 @@ const server = serve(
   },
 );
 
+let stopping = false;
 const shutdown = async () => {
+  if (stopping) return;
+  stopping = true;
   signIn.close();
   server.close();
   await workspaces.close();
@@ -65,3 +68,7 @@ const shutdown = async () => {
 };
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
+// The desktop app starts its bundled server with a pipe on stdin, which closes when the app quits or dies.
+if (process.env.PIBOT_EXIT_WITH_STDIN === "1") {
+  process.stdin.once("close", shutdown).resume();
+}

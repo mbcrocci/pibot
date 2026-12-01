@@ -29,7 +29,7 @@ shows its error at the top of the window.
 
 ## Run
 
-Needs Rust (the toolchain in `rust-toolchain.toml` installs on first build). `cargo run` alone needs the server running; until it answers, the app shows "Waiting for the server" and keeps retrying.
+Needs Rust (the toolchain in `rust-toolchain.toml` installs on first build). `cargo run` alone needs the server running; until it answers, the app shows "Waiting for the server" and keeps retrying. To try the bundled server as releases run it, build it with `vp run build:exe` in `apps/server` and set `PIBOT_SERVER_BIN=../server/build/pibot-server`.
 
 ```sh
 vp run dev:desktop                       # from the repo root: the server and this app
@@ -59,22 +59,33 @@ Rune is pinned to a `dev` revision. Its `[patch.crates-io]` entries must use the
 
 Get the archive for your platform from [GitHub Releases](https://github.com/mbcrocci/pibot/releases).
 
-| Platform | Archive | Launch |
-| --- | --- | --- |
-| macOS, Apple silicon | `pibot-macos-arm64.zip` | Open `pibot.app` |
+| Platform                            | Archive                  | Launch              |
+| ----------------------------------- | ------------------------ | ------------------- |
+| macOS, Apple silicon                | `pibot-macos-arm64.zip`  | Open `pibot.app`    |
 | Linux x86-64, built on Ubuntu 24.04 | `pibot-linux-x64.tar.gz` | Run `./pibot/pibot` |
-| Windows x64 | `pibot-windows-x64.zip` | Open `pibot.exe` |
+| Windows x64                         | `pibot-windows-x64.zip`  | Open `pibot.exe`    |
 
 Extract the archive before launching. The macOS app uses ad hoc signing and has no Apple notarization. Windows builds are unsigned.
 On Linux, Rune needs a desktop session, a Vulkan driver, and `libxkbcommon`.
 
-The app connects to a separate pibot server at `http://localhost:8787` by default. To use another server,
-set `PIBOT_SERVER` when launching the executable. On macOS, the executable is inside the app at
+Each archive bundles the pibot server, `pibot-server` next to the app's executable (a Node single executable built
+with `vp run build:exe` in `apps/server`). On launch the app starts it on `http://localhost:8787`, unless a server
+already answers there, and stops it on quit ([`server.rs`](src/server.rs)). The server keeps its data, and its log
+`server.log`, in:
+
+| Platform | Data folder                                               |
+| -------- | --------------------------------------------------------- |
+| macOS    | `~/Library/Application Support/pibot`                     |
+| Linux    | `$XDG_DATA_HOME/pibot`, by default `~/.local/share/pibot` |
+| Windows  | `%APPDATA%\pibot`                                         |
+
+`PIBOT_DATA_DIR` picks another folder. To use another server instead, set `PIBOT_SERVER` when launching the
+executable; the app then starts nothing. On macOS, the executable is inside the app at
 `pibot.app/Contents/MacOS/pibot`. In PowerShell, set the variable with
 `$env:PIBOT_SERVER = 'https://your-server.example'` before running `.\pibot.exe` from the extracted folder.
 
 ## Cutting a desktop release
 
-Push a tag such as `desktop-v0.1.0` on the commit to release. GitHub Actions builds and tests each platform,
-then creates a draft GitHub release with the archives and a `SHA256SUMS` file. Review the draft there before publishing it.
+Push a tag such as `desktop-v0.1.0` on the commit to release. GitHub Actions builds the server executable and the app,
+tests the app on each platform, then creates a draft GitHub release with the archives and a `SHA256SUMS` file. Review the draft there before publishing it.
 Run the Desktop release workflow manually to build downloadable Actions artifacts without creating a release.
